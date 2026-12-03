@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http is allowed so the AI assistant can reach an AI app on this phone (127.0.0.1) or a server on the home
+  network (Ollama, LM Studio, llama.cpp), which usually don't use https.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

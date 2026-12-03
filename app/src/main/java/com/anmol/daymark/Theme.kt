@@ -15,16 +15,23 @@ import androidx.compose.ui.unit.dp
  * [fill] paints buttons, ticks and selections, [onFill] is text and icons drawn on it, [ink] is the
  * deeper shade used for icons and links on the cream background, and [container] is a soft wash.
  */
-internal data class Accent(val fill: Color, val onFill: Color, val ink: Color, val container: Color)
+internal data class Accent(
+    val fill: Color,
+    val onFill: Color,
+    val ink: Color,
+    val container: Color,
+    val topGlow: Color = fill,
+    val bottomGlow: Color = fill
+)
 
 /** "Sorbet": every tab gets its own bright colour, and the whole app takes it on. */
 internal object Accents {
-    val TODAY = Accent(Color(0xFFFF3D8B), Color.White, Color(0xFFD01A6A), Color(0xFFFFE0EC))
-    val TODOS = Accent(Color(0xFFFF5A5F), Color.White, Color(0xFFD7263D), Color(0xFFFFE2E0))
-    val CALENDAR = Accent(Color(0xFF3D5AFE), Color.White, Color(0xFF2F4AE8), Color(0xFFE1E6FF))
-    val NOTES = Accent(Color(0xFFFFC23C), Color(0xFF2B1D00), Color(0xFF9A6200), Color(0xFFFFF0C4))
-    val TRACK = Accent(Color(0xFF1DB97A), Color.White, Color(0xFF0B8A56), Color(0xFFD3F5E5))
-    val PRIVATE = Accent(Color(0xFF7C4DFF), Color.White, Color(0xFF6236E0), Color(0xFFEAE2FF))
+    val TODAY = Accent(Color(0xFFE028B8), Color.White, Color(0xFFB81292), Color(0xFFFFE0F6), topGlow = Color(0xFFD400EB), bottomGlow = Color(0xFF1B24F0))
+    val TODOS = Accent(Color(0xFFFF5A5F), Color.White, Color(0xFFD7263D), Color(0xFFFFE2E0), topGlow = Color(0xFFFF3860), bottomGlow = Color(0xFF8C1EFF))
+    val CALENDAR = Accent(Color(0xFF3D5AFE), Color.White, Color(0xFF2F4AE8), Color(0xFFE1E6FF), topGlow = Color(0xFF00B4FF), bottomGlow = Color(0xFF2B22F0))
+    val NOTES = Accent(Color(0xFFFFC23C), Color(0xFF2B1D00), Color(0xFF9A6200), Color(0xFFFFF0C4), topGlow = Color(0xFFFFAE00), bottomGlow = Color(0xFFD92B5A))
+    val TRACK = Accent(Color(0xFF1DB97A), Color.White, Color(0xFF0B8A56), Color(0xFFD3F5E5), topGlow = Color(0xFF00D68F), bottomGlow = Color(0xFF005CE6))
+    val PRIVATE = Accent(Color(0xFF7C4DFF), Color.White, Color(0xFF6236E0), Color(0xFFEAE2FF), topGlow = Color(0xFFA630FF), bottomGlow = Color(0xFF1418B8))
 
     fun of(workspace: Workspace?, private: Boolean) = when {
         private && workspace == Workspace.NOTES -> PRIVATE
@@ -69,14 +76,14 @@ internal fun veil(alpha: Float) = if (Look.light) Color(0xFF2A1F1A).copy(alpha =
 // Dark: Zen palette (warm ink, paper-white text, one calm sage accent and a sand highlight).
 // Light: Sorbet (white page and cards, near-black ink; the tab's colour only on buttons, icons and the page's edge glow).
 // The old names stay so every screen picks the palette up without renaming.
-internal val TodoBackground get() = pick(Color(0xFF141413)) { Color.White }
-internal val TodoCard get() = pick(Color(0x17FFFFFF)) { Color.White }
+internal val TodoBackground get() = pick(Color(0xFF0A0A10)) { Color.White }
+internal val TodoCard get() = pick(Color(0x18FFFFFF)) { Color.White }
 internal val TodoCardRaised get() = pick(Color(0x24FFFFFF)) { Color(0xFFF1F1F1) } // neutral grey: tracks, table headers, placeholders
 internal val TodoBorder get() = pick(Color(0x1FFFFFFF)) { Color(0x1A2A1F1A) }
 internal val TodoText get() = pick(Color(0xFFEDEAE3)) { Color(0xFF221A16) }
 internal val TodoMuted get() = pick(Color(0xFFA39F96)) { Color(0xFF75685F) }
 internal val TodoBlue get() = pick(Color(0xFFB4CDBF)) { Look.accent.ink }      // accent for icons, links and selected text
-internal val TodoNav get() = pick(Color(0xA6181816)) { Color(0xF7FFFFFF) }
+internal val TodoNav get() = pick(Color(0x6612121E)) { Color(0xF7FFFFFF) }
 internal val Ink get() = TodoText
 internal val Muted get() = TodoMuted
 internal val Green get() = TodoBlue
@@ -102,4 +109,4 @@ internal val GlassStroke get() = if (Look.light) LightStroke else DarkStroke
 internal val CalendarBlue get() = pick(Color(0xFF7FA595)) { Look.accent.fill }
 
 /** Laid over the blurred backdrop behind full-page screens (Settings, Search…) on the dark theme. */
-internal val PageTint get() = pick(Color(0x590B1226)) { Color.Transparent }
+internal val PageTint get() = pick(Color(0x4D080812)) { Color.Transparent }

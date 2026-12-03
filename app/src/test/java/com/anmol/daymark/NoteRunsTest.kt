@@ -138,4 +138,95 @@ class NoteRunsTest {
         val pasted = NoteRuns.edit(target, runOf(target), "- milk\n- [x] eggs\n1. jam", 21)!!
         assertEquals("- milk\n- [x] eggs\n1. jam", md(pasted.blocks))
     }
+
+    @Test fun highlightSyntaxInSpansStyledAndPlain() {
+        val line = "Keep ==important== and `==code==` and [==link==](https://example.com)"
+        val spans = Markdown.inlineSpans(line)
+        val highlights = spans.filter { it.kind == InlineKind.HIGHLIGHT }
+        assertEquals(1, highlights.size)
+        assertEquals(5..17, highlights[0].whole)
+        assertEquals(listOf(5..6, 16..17), highlights[0].markers)
+
+        val styled = Markdown.styled("Hello ==world==!")
+        assertEquals("Hello world!", styled.text)
+        assertTrue(styled.spanStyles.any { it.start == 6 && it.end == 11 })
+
+        assertEquals("Hello world!", Markdown.plain("Hello ==world==!"))
+        assertEquals("a", Markdown.styled("==a==").text)
+    }
+
+    @Test fun styledPreviewFormatsBlocksAndSkipsTitleImagesRules() {
+        val source = """
+            # My Note
+            ## ==Focus==
+            ![]( /tmp/pic.png )
+            ---
+            - milk
+            - [ ] call mum
+            - [x] done
+            1. first
+            > wise quote
+            [📎 notes.pdf](/data/files/notes.pdf)
+            | Name | Role |
+            | --- | --- |
+            | Ada | Eng |
+            Tail **bold** ==hi==
+        """.trimIndent()
+        val preview = Markdown.styledPreview(source, skipHeading = "my note")
+        assertEquals(
+            "Focus\n• milk\n☐ call mum\n☑ done\n1. first\n│ wise quote\n📎 notes.pdf\nName · Role\nTail bold hi",
+            preview.text
+        )
+        assertTrue(preview.spanStyles.any { it.start == 0 && it.end == 5 && it.item.background.alpha > 0f })
+    }
+
+    @Test fun toggleInlineWrapsUnwrapsStacksAndHandlesMultiLine() {
+        val blocks = NoteBlocks.parse("hello world")
+        val wrapped = NoteRuns.toggleInline(blocks, runOf(blocks), 0, 5, "**")
+        assertEquals("**hello** world", md(wrapped.blocks))
+        assertEquals(0, wrapped.selectionStart)
+        assertEquals(9, wrapped.selectionEnd)
+
+        // Stack highlight on top of bold using the returned selection.
+        val stacked = NoteRuns.toggleInline(wrapped.blocks, runOf(wrapped.blocks), wrapped.selectionStart, wrapped.selectionEnd, "==")
+        assertEquals("==**hello**== world", md(stacked.blocks))
+        assertEquals(0, stacked.selectionStart)
+        assertEquals(13, stacked.selectionEnd)
+
+        // Unwrap inside selection and unwrap around selection.
+        val unwrappedInside = NoteRuns.toggleInline(wrapped.blocks, runOf(wrapped.blocks), 0, 9, "**")
+        assertEquals("hello world", md(unwrappedInside.blocks))
+        assertEquals(0, unwrappedInside.selectionStart)
+        assertEquals(5, unwrappedInside.selectionEnd)
+
+        val unwrappedAround = NoteRuns.toggleInline(wrapped.blocks, runOf(wrapped.blocks), 2, 7, "**")
+        assertEquals("hello world", md(unwrappedAround.blocks))
+        assertEquals(0, unwrappedAround.selectionStart)
+        assertEquals(5, unwrappedAround.selectionEnd)
+
+        // Bold + Italic stacking on selected inner word does not strip bold.
+        val boldItalic = NoteRuns.toggleInline(wrapped.blocks, runOf(wrapped.blocks), 2, 7, "*")
+        assertEquals("***hello*** world", md(boldItalic.blocks))
+
+        // Multi-line skips empty slices and toggles each line separately.
+        val multi = NoteBlocks.parse("- alpha\n- \n- beta")
+        val multiText = runText(multi)
+        val multiOn = NoteRuns.toggleInline(multi, runOf(multi), 0, multiText.length, "==")
+        assertEquals("- ==alpha==\n- \n- ==beta==", md(multiOn.blocks))
+        val multiOff = NoteRuns.toggleInline(multiOn.blocks, runOf(multiOn.blocks), multiOn.selectionStart, multiOn.selectionEnd, "==")
+        assertEquals("- alpha\n- \n- beta", md(multiOff.blocks))
+    }
+
+    @Test fun removeSelectionDeletesRange() {
+        val blocks = NoteBlocks.parse("hello world")
+        assertNull(NoteRuns.removeSelection(blocks, runOf(blocks), 3, 3))
+        val removed = NoteRuns.removeSelection(blocks, runOf(blocks), 5, 11)!!
+        assertEquals("hello", md(removed.blocks))
+        assertTrue(removed.exact)
+
+        val multi = NoteBlocks.parse("- milk\n- eggs\n- jam")
+        // Delete "lk\neggs\nja" (2..12 in "milk\neggs\njam").
+        val multiRemoved = NoteRuns.removeSelection(multi, runOf(multi), 2, 12)!!
+        assertEquals("- mim", md(multiRemoved.blocks))
+    }
 }

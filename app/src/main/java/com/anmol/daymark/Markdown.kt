@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -144,7 +145,7 @@ object Markdown {
             spans += InlineSpan(InlineKind.LINK, m.range, listOf(m.range.first..m.range.first, (label.last + 1)..m.range.last))
         }
         BareUrl.findAll(text).filter { free(it.range) }.forEach { spans += InlineSpan(InlineKind.LINK, it.range, emptyList()) }
-        listOf(InlineBold to InlineKind.BOLD, InlineStrike to InlineKind.STRIKE, InlineItalic to InlineKind.ITALIC).forEach { (regex, kind) ->
+        listOf(InlineBold to InlineKind.BOLD, InlineStrike to InlineKind.STRIKE, InlineHighlight to InlineKind.HIGHLIGHT, InlineItalic to InlineKind.ITALIC).forEach { (regex, kind) ->
             regex.findAll(text).filter { free(it.range) }.forEach { m ->
                 val inner = (m.groups[1] ?: m.groups[2])!!.range
                 spans += InlineSpan(kind, m.range, listOf(m.range.first until inner.first, (inner.last + 1)..m.range.last))
@@ -189,6 +190,7 @@ object Markdown {
         InlineKind.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
         InlineKind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
         InlineKind.STRIKE -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+        InlineKind.HIGHLIGHT -> SpanStyle(background = Amber.copy(alpha = if (Look.light) .34f else .28f))
         InlineKind.CODE -> SpanStyle(fontFamily = FontFamily.Monospace, background = veil(.2f))
         InlineKind.LINK -> SpanStyle(color = TodoBlue, textDecoration = TextDecoration.Underline)
     }
@@ -211,13 +213,80 @@ object Markdown {
     /** The note as plain lines (no markdown symbols), cut to about [max] characters. */
     fun preview(source: String, max: Int = 200): String =
         source.lineSequence().map(::plain).filter { it.isNotBlank() }.joinToString("\n").let { if (it.length > max) it.take(max - 1).trimEnd() + "…" else it }
+
+    /** Styled multi-line preview for note cards, keeping headings, lists, checklists, quotes, tables and inline spans. */
+    fun styledPreview(source: String, skipHeading: String? = null): AnnotatedString {
+        val parsed = parse(source).let { all ->
+            val first = all.firstOrNull()
+            if (skipHeading != null && first is MdBlock.Heading && first.text.trim().equals(skipHeading.trim(), ignoreCase = true)) {
+                all.drop(1)
+            } else {
+                all
+            }
+        }
+        val lines = parsed.mapNotNull { block ->
+            val line: AnnotatedString? = when (block) {
+                is MdBlock.Image, MdBlock.Rule -> null
+                is MdBlock.Heading -> buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = TodoText)) {
+                        append(styled(block.text))
+                    }
+                }
+                is MdBlock.Bullet -> {
+                    val check = NoteBlocks.classify("- " + block.text).takeIf { it.kind == BlockKind.CHECK }
+                    val prefix = when {
+                        check == null -> "• "
+                        check.checked -> "☑ "
+                        else -> "☐ "
+                    }
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = TodoBlue)) { append(prefix) }
+                        append(styled(check?.text ?: block.text))
+                    }
+                }
+                is MdBlock.File -> AnnotatedString("📎 ${block.name}")
+                is MdBlock.Table -> {
+                    val cells = block.rows.firstOrNull { row -> row.any { it.isNotBlank() } }.orEmpty()
+                        .map { it.replace("\n", " ").trim() }
+                        .filter { it.isNotEmpty() }
+                    if (cells.isEmpty()) null else buildAnnotatedString {
+                        cells.forEachIndexed { i, cell ->
+                            if (i > 0) append(" · ")
+                            append(styled(cell))
+                        }
+                    }
+                }
+                is MdBlock.Paragraph -> {
+                    val kindLine = NoteBlocks.classify(block.text)
+                    when (kindLine.kind) {
+                        BlockKind.NUMBERED -> buildAnnotatedString {
+                            withStyle(SpanStyle(color = TodoBlue)) { append(kindLine.prefix.trim() + " ") }
+                            append(styled(kindLine.text))
+                        }
+                        BlockKind.QUOTE -> buildAnnotatedString {
+                            withStyle(SpanStyle(color = TodoBlue)) { append("│ ") }
+                            withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(styled(kindLine.text)) }
+                        }
+                        else -> styled(block.text)
+                    }
+                }
+            }
+            line?.takeIf { it.text.isNotBlank() }
+        }
+        return buildAnnotatedString {
+            lines.forEachIndexed { i, line ->
+                if (i > 0) append("\n")
+                append(line)
+            }
+        }
+    }
 }
 
 /** The title to show for a card: a note saved without one is named after its first line (never stored). */
 val BoardCard.displayTitle: String
     get() = if (title.isNotBlank() || kind != CardKind.NOTE) title else Markdown.firstLine(details) ?: "Untitled note"
 
-enum class InlineKind { BOLD, ITALIC, STRIKE, CODE, LINK }
+enum class InlineKind { BOLD, ITALIC, STRIKE, HIGHLIGHT, CODE, LINK }
 
 /** [whole] covers the markers too; [markers] are the syntax characters ("**", "`", "[", "](url)"). */
 data class InlineSpan(val kind: InlineKind, val whole: IntRange, val markers: List<IntRange>)
@@ -226,6 +295,7 @@ private val InlineCode = Regex("`[^`\n]+`")
 private val InlineLink = Regex("""\[([^\]\n]+)]\(([^)\s]+)\)""")
 private val InlineBold = Regex("""\*\*(?=\S)(.+?)(?<=\S)\*\*""")
 private val InlineStrike = Regex("""~~(?=\S)(.+?)(?<=\S)~~""")
+private val InlineHighlight = Regex("""==(?=\S)(.+?)(?<=\S)==""")
 private val InlineItalic = Regex("""(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])|(?<![_\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![_\w])""")
 private val BareUrl = Regex("""https?://[^\s)]+""")
 

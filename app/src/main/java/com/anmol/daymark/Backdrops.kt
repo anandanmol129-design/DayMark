@@ -38,46 +38,63 @@ private fun wave(t: Float, period: Float, phase: Float = 0f) = sin(t / period * 
 /** The Zen scene painted behind the glass panels, toned down so text stays readable on top. */
 internal fun DrawScope.drawBackdrop(t: Float) {
     zen(t)
-    drawRect(Color(0x66100F0D))
+    drawRect(Color(0x2208080F))
 }
 
 /**
- * The current tab's colour glowing in from just beyond the top and bottom edges of the screen, as
- * if a light of that colour sat out of view at each end: a soft half-circle at the top and bottom.
+ * The current tab's two-tone colours glowing in from the top and bottom edges of the screen,
+ * fading into a deep dark center valley behind the glass cards.
  */
-internal fun DrawScope.drawEdgeGlow(color: Color, strength: Float) {
+internal fun DrawScope.drawEdgeGlow(topColor: Color, bottomColor: Color, strength: Float) {
     val w = size.width
     val h = size.height
-    fun light(cy: Float, r: Float, alpha: Float) {
-        val c = Offset(w / 2, cy)
-        // Deep at the edge and fading steadily to nothing, rather than a soft halo that lingers.
-        val brush = Brush.radialGradient(0f to color.copy(alpha = alpha), .4f to color.copy(alpha = alpha * .6f), .75f to color.copy(alpha = alpha * .18f), 1f to color.copy(alpha = 0f), center = c, radius = r)
+    drawRect(
+        Brush.verticalGradient(
+            0f to topColor.copy(alpha = strength * .78f),
+            .20f to topColor.copy(alpha = strength * .32f),
+            .46f to Color.Transparent,
+            .58f to Color.Transparent,
+            .82f to bottomColor.copy(alpha = strength * .44f),
+            1f to bottomColor.copy(alpha = strength * .90f)
+        )
+    )
+    fun radial(cy: Float, r: Float, color: Color, alpha: Float) {
+        val c = Offset(w / 2f, cy)
+        val brush = Brush.radialGradient(
+            0f to color.copy(alpha = alpha),
+            .45f to color.copy(alpha = alpha * .52f),
+            .78f to color.copy(alpha = alpha * .15f),
+            1f to Color.Transparent,
+            center = c,
+            radius = r
+        )
         drawCircle(brush, r, c)
     }
-    light(-w * .12f, w * .85f, strength)          // just above the top edge
-    light(h + w * .12f, w * .75f, strength * .85f) // just below the bottom, a little softer behind the bar
+    radial(-w * .14f, w * .95f, topColor, strength * .62f)
+    radial(h + w * .12f, w * .95f, bottomColor, strength * .72f)
 }
 
-/** How strongly [drawEdgeGlow] shows on each theme: the bright tab colours need less on the dark one. */
-internal val EdgeGlowStrength get() = if (Look.light) .5f else .34f
+internal fun DrawScope.drawEdgeGlow(color: Color, strength: Float) = drawEdgeGlow(color, color, strength)
+
+/** How strongly [drawEdgeGlow] shows on each theme. */
+internal val EdgeGlowStrength get() = if (Look.light) .38f else .78f
 
 /** A soft pool of light that fades to nothing at its edge. */
 private fun DrawScope.glow(cx: Float, cy: Float, r: Float, color: Color) =
     drawCircle(Brush.radialGradient(listOf(color, color.copy(alpha = color.alpha * .45f), Color.Transparent), Offset(cx, cy), r), r, Offset(cx, cy))
 
-/** Warm ink with a few faint pools of sand, sage and stone light drifting very slowly, like dusk through paper. */
+/** Deep velvet obsidian with subtle ambient pools drifting very slowly. */
 private fun DrawScope.zen(t: Float) {
     val w = size.width
     val h = size.height
-    drawRect(Brush.verticalGradient(listOf(Color(0xFF1A1916), Color(0xFF151513), Color(0xFF121311))))
+    drawRect(Brush.verticalGradient(listOf(Color(0xFF0A0912), Color(0xFF080810), Color(0xFF07070E))))
     fun drift(x: Float, y: Float, r: Float, period: Float, phase: Float, color: Color) = glow(
         w * x + w * .06f * wave(t, period, phase),
         h * y + h * .04f * wave(t, period * 1.4f, phase + 1f),
         w * r * (1f + .05f * wave(t, period * .8f, phase)),
         color
     )
-    drift(.18f, .14f, .85f, 70f, 0f, Color(0x40B79E78))   // sand
-    drift(.92f, .48f, .80f, 84f, 2.1f, Color(0x388FAE9C)) // sage
-    drift(.20f, .88f, .90f, 96f, 4.2f, Color(0x2E8C8A9A)) // stone
-    drift(.75f, .05f, .45f, 60f, 1.3f, Color(0x1FE3CFAE)) // a little warm light near the top
+    drift(.20f, .16f, .82f, 70f, 0f, Color(0x1E7B42A6))
+    drift(.86f, .52f, .78f, 84f, 2.1f, Color(0x1A2C3B7A))
+    drift(.22f, .86f, .88f, 96f, 4.2f, Color(0x201E286E))
 }

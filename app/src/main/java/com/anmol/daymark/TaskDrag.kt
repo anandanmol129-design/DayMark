@@ -75,8 +75,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -108,6 +111,8 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     val overBin get() = overTrash || overExtra != null
     /** Bins shown left of the trash (set once, from a remembered list); none for tasks and habits. */
     var extraBins by mutableStateOf<List<DragBin>>(emptyList())
+    /** Whether the bottom trash bin is active for the currently held card. */
+    var allowTrash by mutableStateOf(true)
     /** Leans the block into the direction it's being pulled; eased back to upright every frame while held. */
     var tilt by mutableFloatStateOf(0f)
     var released by mutableStateOf(false); private set
@@ -120,18 +125,29 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     /** Where the finger holds the block, from its top-left. */
     var grab = Offset.Zero; private set
     private var home = Offset.Zero
+    private var pickupFinger = Offset.Zero
+    private var pickupFlyJob: Job? = null
     val fly = Animatable(Offset.Zero, Offset.VectorConverter)
     val lift = Animatable(1f)
     val shrink = Animatable(1f)
+    var hasMoved by mutableStateOf(false); private set
+    var moveSlopPx = 0f
     /** A held block taller than this is drawn scaled down to it, so a long note doesn't cover the screen. */
     var compactPx = Float.MAX_VALUE
-    val compact get() = if (size.height <= 0) 1f else (compactPx / size.height).coerceIn(.45f, 1f)
+    /** When > 0, active drag mode shrinks rows and the ghost to this compact height. */
+    var compactDragHeightPx by mutableFloatStateOf(0f)
+    val effectiveRowHeightPx get() = if (compactDragHeightPx > 0f) compactDragHeightPx else size.height.toFloat()
+    val compact get() = if (compactDragHeightPx > 0f || size.height <= 0) 1f else (compactPx / size.height).coerceIn(.45f, 1f)
     var binPadPx = 0f
 
     /** Each folder's open cards, top to bottom, as last shown; written by the folders themselves. */
     val folderOrders = mutableStateMapOf<String, List<String>>()
     /** Scrollable list of each folder, with its bounds; the one holding the slot scrolls near its ends. */
     val scrollAreas = HashMap<String, Pair<LazyListState, Rect>>()
+    /** Bounds of each visible sibling row, used for drag-to-stack targeting. */
+    val rowBounds = HashMap<String, Rect>()
+    /** Row id currently hovered for stacking (e.g. stacking notes into a notebook). */
+    var stackTargetId by mutableStateOf<String?>(null); private set
     /** The held card's own folder, and the folder whose slot is open (a different one after paging at the screen edge). */
     var homePage: String? = null; private set
     var slotPage by mutableStateOf<String?>(null); private set
@@ -155,6 +171,10 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     var onHover: () -> Unit = {}
     /** Acts on a release over a chip and returns the root point the block should fly into; null otherwise. */
     var onDrop: (BoardCard) -> Offset? = { null }
+    /** Whether [dragged] can stack onto [targetId] to create/add to a notebook. */
+    var canStack: (dragged: BoardCard, targetId: String) -> Boolean = { _, _ -> false }
+    /** Handles stacking [dragged] onto [targetId] and returns the target center point to animate into. */
+    var onStack: (dragged: BoardCard, targetId: String) -> Offset? = { _, _ -> null }
     var onTrash: (BoardCard) -> Unit = {}
     /** A folder's new top-to-bottom order when the block lands somewhere new; the page is set when it came from another folder. */
     var onPlace: (order: List<String>, movedToPage: String?) -> Unit = { _, _ -> }
@@ -164,12 +184,29 @@ internal class TaskDragState(private val scope: CoroutineScope) {
 
     fun pickUp(card: BoardCard, rowTopLeft: Offset, rowSize: IntSize, fingerInRow: Offset, folderId: String, folderOrder: List<String>?) {
         if (this.card != null) return // the last one is still settling
-        home = rowTopLeft; grab = fingerInRow; finger = rowTopLeft + fingerInRow; size = rowSize
-        tilt = 0f; released = false; hoverPage = null; overTrash = false; overExtra = null
+        pickupFlyJob?.cancel()
+        pickupFlyJob = null
+        home = rowTopLeft
+        grab = Offset(fingerInRow.x, if (compactDragHeightPx > 0f) compactDragHeightPx / 2f else fingerInRow.y)
+        finger = rowTopLeft + fingerInRow
+        pickupFinger = finger
+        size = rowSize
+        tilt = 0f; released = false; hasMoved = false; hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null
         originSlot = folderOrder?.indexOf(card.id) ?: -1
         homePage = folderId; slotPage = folderId; switched = false
         if (folderOrder != null) folderOrders[folderId] = folderOrder
         slot = originSlot; lastSlot = originSlot; slotTop = rowTopLeft.y
+        if (compactDragHeightPx > 0f && rowSize.height > compactDragHeightPx * 1.15f) {
+            val targetTop = finger.y - grab.y
+            val startTop = if (screenBounds != Rect.Zero) rowTopLeft.y.coerceAtLeast(screenBounds.top) else rowTopLeft.y
+            val startDy = (startTop - targetTop).coerceIn(-compactDragHeightPx * 3f, compactDragHeightPx * 3f)
+            if (abs(startDy) > 2f) {
+                pickupFlyJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    fly.snapTo(Offset(0f, startDy))
+                    fly.animateTo(Offset.Zero, spring(dampingRatio = .72f, stiffness = 520f))
+                }
+            }
+        }
         this.card = card
         scope.launch { lift.animateTo(1.05f, spring(dampingRatio = .55f, stiffness = 700f)) }
     }
@@ -177,8 +214,10 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     fun moveBy(delta: Offset) {
         if (!holding) return
         finger += delta
+        if (!hasMoved && (finger - pickupFinger).getDistance() >= moveSlopPx) hasMoved = true
+        if (!hasMoved) return
         tilt = (tilt + delta.x * .22f).coerceIn(-7f, 7f)
-        val trash = trashBounds != Rect.Zero && trashBounds.inflate(binPadPx).contains(finger)
+        val trash = allowTrash && trashBounds != Rect.Zero && trashBounds.inflate(binPadPx).contains(finger)
         val extra = if (trash) null else extraBins.firstOrNull { it.bounds != Rect.Zero && it.bounds.inflate(binPadPx).contains(finger) }
         if ((trash && !overTrash) || (extra != null && extra !== overExtra)) onTargetEnter()
         overTrash = trash; overExtra = extra
@@ -197,11 +236,31 @@ internal class TaskDragState(private val scope: CoroutineScope) {
      * between rows d-1 and d, so it only moves on when the block leaves it: no flicker at the edges.
      */
     fun updateSlot() {
-        if (!holding || !reorderable) return
-        if (hoverPage != null || overBin) { slot = -1; return }
+        if (!holding || !reorderable || !hasMoved) return
+        if (hoverPage != null || overBin) {
+            stackTargetId = null
+            slot = -1
+            return
+        }
+        val heldCard = card
+        val stackCandidate = if (heldCard != null) {
+            siblings.firstOrNull { id ->
+                if (!canStack(heldCard, id)) return@firstOrNull false
+                val r = rowBounds[id] ?: return@firstOrNull false
+                if (r.width <= 0f || r.height <= 0f) return@firstOrNull false
+                finger.x in r.left..r.right && finger.y in (r.top + r.height * .24f)..(r.bottom - r.height * .24f)
+            }
+        } else null
+        if (stackCandidate != null) {
+            if (stackCandidate != stackTargetId) onTargetEnter()
+            stackTargetId = stackCandidate
+            slot = -1
+            return
+        }
+        stackTargetId = null
         var d = if (slot >= 0) slot else lastSlot
         // The block's drawn centre (a tall one is drawn smaller, about the point it's held by).
-        val centre = finger.y + (size.height / 2f - grab.y) * compact
+        val centre = if (compactDragHeightPx > 0f) finger.y else finger.y + (size.height / 2f - grab.y) * compact
         for (step in 0..siblings.size) {
             val below = siblings.getOrNull(d)?.let { rowCenters[it] }
             val above = siblings.getOrNull(d - 1)?.let { rowCenters[it] }
@@ -218,13 +277,20 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     fun drop(cancelled: Boolean = false) {
         val c = card ?: return
         if (released) return
-        if (cancelled) { hoverPage = null; overTrash = false; overExtra = null; if (reorderable) { slotPage = homePage; slot = originSlot } }
-        if (reorderable && slot < 0) slot = lastSlot
+        pickupFlyJob?.cancel()
+        pickupFlyJob = null
+        if (cancelled) {
+            hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null
+            if (reorderable) { slotPage = homePage; slot = originSlot }
+        }
+        val stackId = stackTargetId
+        if (reorderable && slot < 0 && stackId == null) slot = lastSlot
         released = true
         edgeSide = 0; edgeDwell = 0f
         val target = when {
             overTrash -> { onTrash(c); trashBounds.center }
             overExtra != null -> overExtra!!.let { bin -> bin.onDrop(c); bin.bounds.center }
+            stackId != null -> onStack(c, stackId)
             else -> onDrop(c)
         }
         scope.launch {
@@ -252,8 +318,9 @@ internal class TaskDragState(private val scope: CoroutineScope) {
                 // It shrinks toward the finger, so that point is what lands on the target.
                 fly.animateTo(target - finger, tween(240, easing = MagnetPull))
             }
-            card = null; hoverPage = null; overTrash = false; overExtra = null; released = false; tilt = 0f
-            slot = -1; originSlot = -1; lastSlot = -1; rowCenters.clear(); homePage = null; slotPage = null; switched = false
+            card = null; hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null; released = false; hasMoved = false; tilt = 0f
+            allowTrash = true
+            slot = -1; originSlot = -1; lastSlot = -1; rowCenters.clear(); rowBounds.clear(); homePage = null; slotPage = null; switched = false
             fly.snapTo(Offset.Zero); lift.snapTo(1f); shrink.snapTo(1f)
         }
     }
@@ -281,7 +348,7 @@ internal fun Modifier.dragRow(
     val lifted = drag.card?.id == card.id
     val pin = LocalPinnableContainer.current
     DisposableEffect(lifted, pin) { val handle = if (lifted) pin?.pin() else null; onDispose { handle?.release() } }
-    DisposableEffect(card.id, report) { onDispose { if (report) drag.rowCenters.remove(card.id) } }
+    DisposableEffect(card.id, report) { onDispose { if (report) { drag.rowCenters.remove(card.id); drag.rowBounds.remove(card.id) } } }
     val latestCard = rememberUpdatedState(card)
     val latestFolder = rememberUpdatedState(folderId)
     val latestOrder = rememberUpdatedState(folderOrder)
@@ -289,7 +356,10 @@ internal fun Modifier.dragRow(
         .layout { m, c -> val p = m.measure(c); layout(p.width, if (lifted && drag.reorderable) 0 else p.height) { p.place(0, 0) } }
         .onGloballyPositioned {
             bounds[0] = it.positionInRoot(); bounds[1] = Offset(it.size.width.toFloat(), it.size.height.toFloat())
-            if (report && !lifted && folderOrder != null) drag.rowCenters[card.id] = bounds[0].y + it.size.height / 2f
+            if (report && !lifted && folderOrder != null) {
+                drag.rowCenters[card.id] = bounds[0].y + it.size.height / 2f
+                drag.rowBounds[card.id] = it.boundsInRoot()
+            }
         }
         // The lifted block leaves an empty slot behind until it lands somewhere or slides back.
         .graphicsLayer { alpha = if (lifted) 0f else 1f }
@@ -339,6 +409,7 @@ internal fun DragEffects(
     val scrollEdgePx = with(density) { 80.dp.toPx() }
     drag.compactPx = with(density) { 200.dp.toPx() }
     drag.binPadPx = with(density) { 14.dp.toPx() }
+    drag.moveSlopPx = with(density) { 10.dp.toPx() }
     val ids = rememberUpdatedState(pageIds)
     val canTurn = rememberUpdatedState(canTurnTo)
     val block = rememberUpdatedState(blockTurn)
@@ -354,7 +425,7 @@ internal fun DragEffects(
             val f = drag.finger
             val screen = drag.screenBounds
             val side = when {
-                pager == null || block.value(f) || drag.overBin -> 0
+                pager == null || !drag.hasMoved || block.value(f) || drag.overBin -> 0
                 f.x < screen.left + turnEdgePx -> -1
                 f.x > screen.right - turnEdgePx -> 1
                 else -> 0
@@ -372,13 +443,15 @@ internal fun DragEffects(
                 }
             } else { drag.edgeDwell = (drag.edgeDwell - dt / 200f).coerceAtLeast(0f); if (drag.edgeDwell == 0f) drag.edgeSide = side }
             // Near the top or bottom of the slot's list, the list scrolls, faster the closer the finger gets.
-            drag.scrollAreas[drag.slotPage]?.let { (state, area) ->
-                val push = when {
-                    f.y < area.top + scrollEdgePx -> -((area.top + scrollEdgePx - f.y) / scrollEdgePx).coerceIn(0f, 1f)
-                    f.y > area.bottom - scrollEdgePx && !drag.overBin -> ((f.y - (area.bottom - scrollEdgePx)) / scrollEdgePx).coerceIn(0f, 1f)
-                    else -> 0f
+            if (drag.hasMoved) {
+                drag.scrollAreas[drag.slotPage]?.let { (state, area) ->
+                    val push = when {
+                        f.y < area.top + scrollEdgePx -> -((area.top + scrollEdgePx - f.y) / scrollEdgePx).coerceIn(0f, 1f)
+                        f.y > area.bottom - scrollEdgePx && !drag.overBin -> ((f.y - (area.bottom - scrollEdgePx)) / scrollEdgePx).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                    if (push != 0f) state.scrollBy(push * dt * .9f)
                 }
-                if (push != 0f) state.scrollBy(push * dt * .9f)
             }
             frame.value()
             drag.tilt *= .86f
@@ -399,11 +472,11 @@ private val MagnetPull = CubicBezierEasing(.55f, 0f, .85f, .45f)
 @Composable
 internal fun DropSlot(drag: TaskDragState, index: Int, startOpen: Boolean) {
     val density = LocalDensity.current
-    val rowPx = drag.size.height.toFloat()
+    val rowPx = drag.effectiveRowHeightPx
     val fullPx = rowPx + with(density) { 14.dp.toPx() }
     val active = drag.slot == index
     val height = remember { Animatable(if (startOpen) rowPx else 0f) }
-    LaunchedEffect(active, drag.released) {
+    LaunchedEffect(active, drag.released, rowPx) {
         height.animateTo(if (!active) 0f else if (drag.released) rowPx else fullPx, spring(dampingRatio = .82f, stiffness = 520f))
     }
     val outline = veil(.32f)
@@ -447,13 +520,16 @@ internal fun BoxScope.TaskDragLayer(drag: TaskDragState, ghostShape: Shape = Rou
         )
     }
     if (card != null) {
-        // Over a chip or a bin the block draws in toward the finger, so the target it's about to land on stays visible.
-        val aim by animateFloatAsState(if (drag.hoverPage != null || drag.overBin) .42f else 1f, spring(dampingRatio = .7f, stiffness = 500f), label = "dragAim")
+        // Over a chip, stack target, or bin the block draws in toward the finger, so the target stays visible.
+        val overTarget = drag.hoverPage != null || drag.overBin || drag.stackTargetId != null
+        val aim by animateFloatAsState(if (overTarget) .42f else 1f, spring(dampingRatio = .7f, stiffness = 500f), label = "dragAim")
         // A tall card is carried smaller, and grows back to size as it lands.
-        val compact by animateFloatAsState(if (drag.released) 1f else drag.compact, spring(dampingRatio = .8f, stiffness = 500f), label = "dragCompact")
+        val useCompactPill = drag.compactDragHeightPx > 0f
+        val compact by animateFloatAsState(if (useCompactPill || drag.released) 1f else drag.compact, spring(dampingRatio = .8f, stiffness = 500f), label = "dragCompact")
         // ...and steps aside from it: below the finger over a chip (they're at the top), above it over a bin (at the bottom).
         val aside by animateFloatAsState(if (drag.hoverPage != null) 1f else if (drag.overBin) -1f else 0f, spring(dampingRatio = .75f, stiffness = 450f), label = "dragAside")
         val gapPx = with(density) { 26.dp.toPx() }
+        val ghostH = if (useCompactPill) drag.compactDragHeightPx else drag.size.height.toFloat()
         Surface(
             color = if (Look.light) Color(0xFAFFFFFF) else Color(0xF22C2A28),
             shape = ghostShape,
@@ -467,10 +543,10 @@ internal fun BoxScope.TaskDragLayer(drag: TaskDragState, ghostShape: Shape = Rou
                     val s = drag.lift.value * drag.shrink.value * aim * compact
                     // Over a bin, lift it until its bottom clears the bin's top.
                     val reach = if (aside >= 0f) drag.grab.y * s + gapPx
-                        else (drag.finger.y + (drag.size.height - drag.grab.y) * s - (drag.trashBounds.top - gapPx / 2)).coerceAtLeast(0f)
+                        else (drag.finger.y + (ghostH - drag.grab.y) * s - (drag.trashBounds.top - gapPx / 2)).coerceAtLeast(0f)
                     translationY += aside * reach * drag.shrink.value
                     scaleX = s; scaleY = s
-                    if (drag.size.width > 0 && drag.size.height > 0) transformOrigin = TransformOrigin(drag.grab.x / drag.size.width, drag.grab.y / drag.size.height)
+                    if (drag.size.width > 0 && ghostH > 0f) transformOrigin = TransformOrigin((drag.grab.x / drag.size.width).coerceIn(0f, 1f), (drag.grab.y / ghostH).coerceIn(0f, 1f))
                     rotationZ = drag.tilt
                     alpha = (drag.shrink.value * 1.6f).coerceAtMost(1f)
                 }
@@ -478,21 +554,23 @@ internal fun BoxScope.TaskDragLayer(drag: TaskDragState, ghostShape: Shape = Rou
     }
     // The bins sit above the held card, so even a tall one never hides them.
     AnimatedVisibility(
-        visible = card != null && (!drag.released || drag.overBin),
+        visible = card != null && (!drag.released || drag.overBin) && (drag.allowTrash || drag.extraBins.isNotEmpty()),
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
         enter = fadeIn(tween(160)) + scaleIn(spring(dampingRatio = .6f, stiffness = 600f), initialScale = .5f) + slideInVertically(tween(220)) { it },
         exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = .6f) + slideOutVertically(tween(200)) { it / 2 }
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-            drag.extraBins.forEach { bin -> DropBin(bin.icon, drag.overExtra === bin, bin.hotColor()) { bin.bounds = it } }
-            DropBin(ZenIcon.Trash, drag.overTrash, Danger) { drag.trashBounds = it }
+        val crowded = drag.extraBins.size >= 3
+        val binSize = if (crowded) 56.dp else 60.dp
+        Row(horizontalArrangement = Arrangement.spacedBy(if (crowded) 18.dp else 28.dp)) {
+            drag.extraBins.forEach { bin -> DropBin(bin.icon, drag.overExtra === bin, bin.hotColor(), binSize) { bin.bounds = it } }
+            if (drag.allowTrash) DropBin(ZenIcon.Trash, drag.overTrash, Danger, binSize) { drag.trashBounds = it }
         }
     }
 }
 
 /** A round drop target under the list; it grows and fills with [hotColor] while the held card is over it. */
 @Composable
-private fun DropBin(icon: ZenIcon, hot: Boolean, hotColor: Color, onPlaced: (Rect) -> Unit) {
+private fun DropBin(icon: ZenIcon, hot: Boolean, hotColor: Color, size: androidx.compose.ui.unit.Dp = 60.dp, onPlaced: (Rect) -> Unit) {
     val scale by animateFloatAsState(if (hot) 1.2f else 1f, spring(dampingRatio = .5f, stiffness = 600f), label = "binScale")
     val fill by animateColorAsState(if (hot) hotColor else TodoNav, tween(140), label = "binFill")
     val tint by animateColorAsState(if (hot) OnFill else TodoText, tween(140), label = "binIcon")
@@ -500,7 +578,7 @@ private fun DropBin(icon: ZenIcon, hot: Boolean, hotColor: Color, onPlaced: (Rec
         Modifier.onGloballyPositioned { onPlaced(it.boundsInRoot()) }
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .shadow(10.dp, CircleShape)
-            .size(60.dp).clip(CircleShape).background(fill).border(GlassStroke, CircleShape),
+            .size(size).clip(CircleShape).background(fill).border(GlassStroke, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (icon == ZenIcon.Trash) {

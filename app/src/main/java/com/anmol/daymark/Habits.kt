@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -133,7 +134,8 @@ internal fun HabitsScreen(
     onSetFocusMinutes: (BoardCard, Int) -> Unit,
     onStopFocus: () -> Unit,
     onDeleteTracker: (BoardCard) -> Unit,
-    onPlaceHabits: (List<String>) -> Unit = {}
+    onPlaceHabits: (List<String>) -> Unit = {},
+    onPlaceTrackers: (List<String>) -> Unit = {}
 ) {
     val pager = rememberPagerState(initialPage = page.coerceIn(0, 1)) { 2 }
     val scope = rememberCoroutineScope()
@@ -142,7 +144,7 @@ internal fun HabitsScreen(
     LaunchedEffect(page) { if (page != pager.currentPage && !pager.isScrollInProgress) pager.animateScrollToPage(page.coerceIn(0, 1), animationSpec = PageSpring) }
     Column(Modifier.fillMaxSize()) {
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), flingBehavior = rubberFling(pager), pageSpacing = 16.dp, beyondViewportPageCount = 1) { index ->
-            if (index == 0) FocusPage(trackers, onStartFocus, onSetFocusMinutes, onStopFocus, onDeleteTracker, Modifier.fillMaxSize().bounce(pager, index))
+            if (index == 0) FocusPage(trackers, onStartFocus, onSetFocusMinutes, onStopFocus, onDeleteTracker, onPlaceTrackers, Modifier.fillMaxSize().bounce(pager, index))
             else HabitsPage(habits, onToggleDay, onEdit, onDelete, onAdd, onPlaceHabits, Modifier.fillMaxSize().bounce(pager, index))
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -167,6 +169,7 @@ private fun HabitsPage(
     val haptic = LocalHapticFeedback.current
     val dragScope = rememberCoroutineScope()
     val drag = remember { TaskDragState(dragScope) }
+    drag.compactDragHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
     drag.onTargetEnter = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
     drag.onTrash = { habit -> haptic.performHapticFeedback(HapticFeedbackType.Confirm); onDelete(habit) }
     drag.onSlotChange = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
@@ -175,6 +178,7 @@ private fun HabitsPage(
     val order = habits.map { it.id }
     androidx.compose.runtime.SideEffect { if (drag.folderOrders[HabitsFolder] != order) drag.folderOrders[HabitsFolder] = order }
     DragEffects(drag)
+    val shrinking = drag.card != null
     // Month and year are two pages side by side: swipe between them, or tap the toggle.
     var savedPage by rememberSaveable { mutableIntStateOf(0) }
     val pager = rememberPagerState(initialPage = savedPage) { 2 }
@@ -219,30 +223,70 @@ private fun HabitsPage(
             ) {
                 items(habits, key = { it.id }) { habit ->
                     Column(Modifier.animateItem().padding(horizontal = 14.dp)) {
-                        if (shown && drag.card != null && drag.reorderable && habit.id != drag.card?.id) {
+                        if (shown && shrinking && drag.reorderable && habit.id != drag.card?.id) {
                             val index = drag.siblings.indexOf(habit.id)
                             DropSlot(drag, index, startOpen = index == drag.originSlot)
                         }
-                        HabitCard(
-                            habit, today, yearView, onToggleDay = { onToggleDay(habit, it) },
-                            modifier = Modifier.padding(vertical = 6.dp).dragRow(drag, habit, HabitsFolder, order, HabitShape, report = shown) { onEdit(habit) }
-                        )
+                        Box(
+                            Modifier.padding(vertical = if (shrinking) 4.dp else 6.dp)
+                                .dragRow(drag, habit, HabitsFolder, order, HabitShape, report = shown) { onEdit(habit) }
+                        ) {
+                            if (shrinking) {
+                                Surface(
+                                    color = TodoCard,
+                                    shape = HabitShape,
+                                    border = GlassStroke,
+                                    modifier = Modifier.glassBlur(HabitShape).fillMaxWidth().height(56.dp)
+                                ) {
+                                    CompactHabitDragRow(habit, today)
+                                }
+                            } else {
+                                HabitCard(habit, today, yearView, onToggleDay = { onToggleDay(habit, it) })
+                            }
+                        }
                     }
                 }
                 item(key = "slot-end") {
-                    if (shown && drag.card != null && drag.reorderable) Box(Modifier.padding(horizontal = 14.dp)) {
+                    if (shown && shrinking && drag.reorderable) Box(Modifier.padding(horizontal = 14.dp)) {
                         DropSlot(drag, drag.siblings.size, startOpen = drag.originSlot == drag.siblings.size)
                     }
                 }
             }
         }
     }
-    TaskDragLayer(drag, HabitShape) { habit -> HabitCard(habit, today, pager.currentPage == 1, onToggleDay = {}) }
+    TaskDragLayer(drag, HabitShape) { habit -> CompactHabitDragRow(habit, today) }
     }
 }
 
 private const val HabitsFolder = "habits"
 private val HabitShape = RoundedCornerShape(20.dp)
+
+/** Compact 56dp habit row rendered during drag-to-reorder and inside the drag ghost. */
+@Composable
+private fun CompactHabitDragRow(habit: BoardCard, today: Long) {
+    val color = habitColor(habit)
+    val streak = remember(habit.checkIns, today) { currentStreak(habit.checkIns, today) }
+    Row(
+        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            habit.title,
+            color = TodoText,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (streak > 0) {
+            Spacer(Modifier.width(10.dp))
+            StreakBadge(streak, color)
+        }
+    }
+}
 
 @Composable
 private fun Segment(label: String, selected: Boolean, onClick: () -> Unit) {

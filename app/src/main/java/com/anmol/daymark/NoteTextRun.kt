@@ -4,6 +4,8 @@ import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +39,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.AndroidClipboard
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
@@ -141,6 +145,8 @@ internal fun NoteTextRun(
     value: TextFieldValue,
     hint: String?,
     focusTarget: BlockFocus?,
+    keyboardGate: NoteKeyboardGate,
+    isScrolling: () -> Boolean,
     onFocusHandled: () -> Unit,
     onFocused: () -> Unit,
     onToggleCheck: (NoteBlock) -> Unit,
@@ -163,6 +169,7 @@ internal fun NoteTextRun(
     val looks = lines.map { it.copy(id = 0, text = "") }
     val transformation = remember(looks, density) { RunLook(looks, density) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val checkboxTouched = remember { booleanArrayOf(false) }
     val clipboard = LocalClipboard.current
     val copy = remember(clipboard) { MarkdownClipboard(clipboard) }
     SideEffect {
@@ -175,32 +182,49 @@ internal fun NoteTextRun(
     // Real sizes come from each line's span; the base size only sets the empty line Android adds after each break.
     val base = noteTextStyle(NoteBlock(0, BlockKind.PARAGRAPH)).copy(fontSize = 1.sp, lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified)
     CompositionLocalProvider(LocalClipboard provides copy) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            textStyle = base,
-            cursorBrush = SolidColor(TodoBlue),
-            visualTransformation = transformation,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            onTextLayout = { layout = it },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).focusRequester(requester)
-                .onFocusChanged { if (it.isFocused) onFocused() }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && value.selection.collapsed && value.selection.start == 0) { onBackspaceAtStart(); true } else false
-                },
-            decorationBox = { field ->
-                Box {
-                    field()
-                    layout?.let { RunMarkers(lines, it, hint, onToggleCheck) }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .allowKeyboardOnTap(
+                    gate = keyboardGate,
+                    isScrolling = isScrolling,
+                    onDown = { checkboxTouched[0] = false },
+                    ignoreTap = { checkboxTouched[0] }
+                )
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = base,
+                cursorBrush = SolidColor(TodoBlue),
+                visualTransformation = transformation,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                onTextLayout = { layout = it },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).focusRequester(requester)
+                    .onFocusChanged { if (it.isFocused) onFocused() }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && value.selection.collapsed && value.selection.start == 0) { onBackspaceAtStart(); true } else false
+                    },
+                decorationBox = { field ->
+                    Box {
+                        field()
+                        layout?.let { RunMarkers(lines, it, hint, { checkboxTouched[0] = true }, onToggleCheck) }
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 
 /** Bullets, numbers, checkboxes, quote bars and empty-line hints, placed against the laid-out lines. */
 @Composable
-private fun RunMarkers(lines: List<NoteBlock>, layout: TextLayoutResult, hint: String?, onToggleCheck: (NoteBlock) -> Unit) {
+private fun RunMarkers(
+    lines: List<NoteBlock>,
+    layout: TextLayoutResult,
+    hint: String?,
+    onCheckboxTouch: () -> Unit,
+    onToggleCheck: (NoteBlock) -> Unit
+) {
     val length = layout.layoutInput.text.length
     val starts = NoteRuns.lineStarts(lines)
     val density = LocalDensity.current
@@ -214,7 +238,17 @@ private fun RunMarkers(lines: List<NoteBlock>, layout: TextLayoutResult, hint: S
         when (block.kind) {
             BlockKind.BULLET -> Glyph(ZenIcon.Bullet, TodoBlue, 20.dp, modifier = at.width(26.dp))
             BlockKind.NUMBERED -> Text(block.prefix.trim(), color = TodoBlue, fontSize = 16.sp, lineHeight = style.lineHeight, maxLines = 1, modifier = at.width(26.dp))
-            BlockKind.CHECK -> Box(at.width(26.dp).height(25.dp).clip(RoundedCornerShape(6.dp)).clickable { onToggleCheck(block) }, contentAlignment = Alignment.CenterStart) {
+            BlockKind.CHECK -> Box(
+                at.width(26.dp).height(25.dp).clip(RoundedCornerShape(6.dp))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            onCheckboxTouch()
+                        }
+                    }
+                    .clickable { onToggleCheck(block) },
+                contentAlignment = Alignment.CenterStart
+            ) {
                 Box(
                     Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).background(if (block.checked) TodoBlue else Color.Transparent)
                         .border(1.5.dp, if (block.checked) TodoBlue else TodoMuted, RoundedCornerShape(5.dp)),

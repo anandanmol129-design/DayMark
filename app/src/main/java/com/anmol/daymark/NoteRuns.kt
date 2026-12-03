@@ -158,6 +158,103 @@ internal object NoteRuns {
         return out
     }
 
+    /** Result of toggling inline markers in a run, with updated selection bounds spanning the modified words. */
+    data class InlineEdit(val blocks: List<NoteBlock>, val selectionStart: Int, val selectionEnd: Int)
+
+    /** Result of toggling inline markers in plain multi-line text, with updated selection bounds. */
+    data class TextInlineEdit(val text: String, val selectionStart: Int, val selectionEnd: Int)
+
+    /** Wraps or unwraps [marker] line-by-line across [[selectionStart], [selectionEnd]) in [run]. */
+    fun toggleInline(blocks: List<NoteBlock>, run: IntRange, selectionStart: Int, selectionEnd: Int, marker: String): InlineEdit {
+        val lines = blocks.subList(run.first, run.last + 1)
+        val (updatedLines, newStart, newEnd) = toggleInlineLines(lines.map { it.text }, selectionStart, selectionEnd, marker)
+        if (updatedLines == lines.map { it.text }) return InlineEdit(blocks, newStart, newEnd)
+        val out = blocks.toMutableList()
+        updatedLines.forEachIndexed { i, lineText ->
+            if (lineText != lines[i].text) out[run.first + i] = NoteBlocks.withText(lines[i], lineText)
+        }
+        return InlineEdit(out, newStart, newEnd)
+    }
+
+    /** Wraps or unwraps [marker] line-by-line across [[selectionStart], [selectionEnd]) in plain text. */
+    fun toggleInlineInText(text: String, selectionStart: Int, selectionEnd: Int, marker: String): TextInlineEdit {
+        val (updatedLines, newStart, newEnd) = toggleInlineLines(text.split('\n'), selectionStart, selectionEnd, marker)
+        return TextInlineEdit(updatedLines.joinToString("\n"), newStart, newEnd)
+    }
+
+    /** Removes the selected range [[selectionStart], [selectionEnd]) from [run] using [edit]. */
+    fun removeSelection(blocks: List<NoteBlock>, run: IntRange, selectionStart: Int, selectionEnd: Int): Result? {
+        val runText = text(blocks.subList(run.first, run.last + 1))
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, runText.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, runText.length)
+        if (start == end) return null
+        return edit(blocks, run, runText.removeRange(start, end), start)
+    }
+
+    private data class LineSlice(val index: Int, val start: Int, val end: Int)
+
+    private fun toggleInlineLines(lineTexts: List<String>, selectionStart: Int, selectionEnd: Int, marker: String): Triple<List<String>, Int, Int> {
+        val full = lineTexts.joinToString("\n")
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, full.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, full.length)
+        if (start == end || marker.isEmpty()) return Triple(lineTexts, start, end)
+        val starts = startsOf(lineTexts.map { it.length })
+        val a = lineAt(starts, start)
+        val b = lineAt(starts, end)
+        val slices = (a..b).mapNotNull { i ->
+            val len = lineTexts[i].length
+            val s = (start - starts[i]).coerceIn(0, len)
+            val e = (end - starts[i]).coerceIn(0, len)
+            if (s < e) LineSlice(i, s, e) else null
+        }
+        if (slices.isEmpty()) return Triple(lineTexts, start, end)
+        val unwrap = slices.all { hasMarkerAround(lineTexts[it.index], it.start, it.end, marker) || hasMarkerInside(lineTexts[it.index], it.start, it.end, marker) }
+        val updated = lineTexts.toMutableList()
+        var firstRange: IntRange? = null
+        var lastRange: IntRange? = null
+        slices.forEach { (i, s, e) ->
+            val line = lineTexts[i]
+            val (nextLine, nextRange) = when {
+                !unwrap -> (line.substring(0, s) + marker + line.substring(s, e) + marker + line.substring(e)) to (s..(e + marker.length * 2))
+                hasMarkerAround(line, s, e, marker) -> line.removeRange(e, e + marker.length).removeRange(s - marker.length, s) to ((s - marker.length)..(e - marker.length))
+                else -> line.removeRange(e - marker.length, e).removeRange(s, s + marker.length) to (s..(e - marker.length * 2))
+            }
+            updated[i] = nextLine
+            if (firstRange == null) firstRange = nextRange
+            lastRange = nextRange
+        }
+        val newStarts = startsOf(updated.map { it.length })
+        return Triple(updated, newStarts[slices.first().index] + firstRange!!.first, newStarts[slices.last().index] + lastRange!!.last)
+    }
+
+    private fun hasMarkerAround(line: String, selStart: Int, selEnd: Int, marker: String): Boolean {
+        if (selStart < marker.length || selEnd + marker.length > line.length) return false
+        if (line.substring(selStart - marker.length, selStart) != marker) return false
+        if (line.substring(selEnd, selEnd + marker.length) != marker) return false
+        if (marker == "*") {
+            var left = 0
+            while (selStart - 1 - left >= 0 && line[selStart - 1 - left] == '*') left++
+            var right = 0
+            while (selEnd + right < line.length && line[selEnd + right] == '*') right++
+            if (left % 2 == 0 && right % 2 == 0) return false
+        }
+        return true
+    }
+
+    private fun hasMarkerInside(line: String, selStart: Int, selEnd: Int, marker: String): Boolean {
+        if (selEnd - selStart < marker.length * 2) return false
+        if (line.substring(selStart, selStart + marker.length) != marker) return false
+        if (line.substring(selEnd - marker.length, selEnd) != marker) return false
+        if (marker == "*") {
+            var left = 0
+            while (selStart + left < selEnd && line[selStart + left] == '*') left++
+            var right = 0
+            while (selEnd - 1 - right >= selStart && line[selEnd - 1 - right] == '*') right++
+            if (left % 2 == 0 && right % 2 == 0) return false
+        }
+        return true
+    }
+
     /**
      * What Copy/Cut put on the clipboard for a selection in a run: the selected words, and when the selection spans
      * lines, each whole line keeps its markdown marker ("- ", "1. ", "- [ ] "…) so pasting it rebuilds the list.

@@ -1,7 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use(::load)
+}
+fun localProp(key: String): String =
+    (localProps.getProperty(key) ?: System.getenv(key.uppercase().replace('.', '_')) ?: "").trim()
+fun quoteForBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "com.anmol.daymark"
@@ -13,8 +24,11 @@ android {
         applicationId = "com.anmol.daymark"
         minSdk = 31
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.25.0"
+        versionCode = 34
+        versionName = "1.26.0"
+        // Optional default Google Desktop OAuth credentials for one-tap browser Gmail sign-in (set in local.properties).
+        buildConfigField("String", "GMAIL_OAUTH_CLIENT_ID", quoteForBuildConfig(localProp("gmail.oauth.clientId")))
+        buildConfigField("String", "GMAIL_OAUTH_CLIENT_SECRET", quoteForBuildConfig(localProp("gmail.oauth.clientSecret")))
     }
 
     buildTypes {
@@ -28,7 +42,25 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    // LiteRT-LM's native library (for on-phone AI) is ~25 MB per processor type, so it is compressed in the APK and
+    // each type gets its own APK: phones take app-arm64-v8a-release.apk, the x86_64 one is for the emulator.
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources { excludes += "META-INF/native-image/**" } // GraalVM config shipped in the Claude SDK; unused on Android
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
 }
 
 dependencies {
@@ -39,6 +71,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.13.0-alpha01")
     implementation("androidx.compose.material3:material3:1.5.0-alpha26")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    // AI (off until turned on in Settings › AI): Claude through Anthropic's SDK, and LiteRT-LM to run a downloaded model on the phone.
+    implementation("com.anthropic:anthropic-java:3.12.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
     debugImplementation("androidx.compose.ui:ui-tooling:1.13.0-alpha01")
     testImplementation("junit:junit:4.13.2")
 }

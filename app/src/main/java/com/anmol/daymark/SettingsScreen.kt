@@ -64,7 +64,9 @@ internal fun SettingsScreen(
     onShareBackup: () -> Unit,
     onRestore: () -> Unit,
     onImportCalendar: () -> Unit,
-    onOpenStorage: () -> Unit
+    onOpenStorage: () -> Unit,
+    onOpenAi: () -> Unit,
+    onOpenWidgets: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
@@ -85,7 +87,7 @@ internal fun SettingsScreen(
             // Paint the blurred background so nothing from the tab underneath shows through.
             .drawBehind {
                 drawRect(TodoBackground)
-                blurred?.let { drawBlurred(it) } ?: drawEdgeGlow(Look.accent.fill, EdgeGlowStrength) // the blurred backdrop already carries it
+                blurred?.let { drawBlurred(it) } ?: drawEdgeGlow(Look.accent.topGlow, Look.accent.bottomGlow, EdgeGlowStrength) // the blurred backdrop already carries it
                 drawRect(PageTint)
             }
             // Swallow taps so they don't reach the tab underneath.
@@ -110,6 +112,13 @@ internal fun SettingsScreen(
                         Text("Theme", color = TodoText, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         PillChoice(listOf(true to "Light", false to "Dark"), Look.light) { Look.setLight(context, it) }
                     }
+                }
+            }
+            item {
+                SettingsSection("AI") {
+                    SettingsRow(ZenIcon.Sparkle, "AI assistant", aiSubtitle(context), onClick = onOpenAi)
+                    SettingsDivider()
+                    SettingsRow(ZenIcon.LayoutGrid, "Today widgets", todayWidgetsSubtitle(context), onClick = onOpenWidgets)
                 }
             }
             item {
@@ -172,7 +181,7 @@ internal fun SettingsScreen(
 
 /** A row of pill options with the chosen one filled, like "Off · Daily · Weekly". */
 @Composable
-private fun <T> PillChoice(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+internal fun <T> PillChoice(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     Row(Modifier.clip(RoundedCornerShape(50)).background(TodoCardRaised).padding(3.dp)) {
         options.forEach { (value, label) ->
             val active = value == selected
@@ -290,4 +299,25 @@ private fun AutoBackupSettings(snapshot: BoardSnapshot, snackbar: SnackbarHostSt
             .format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.getDefault())) + " · keeps the latest ${AutoBackup.KEEP}"
     }
     Text(status, color = if (error != null) Danger else TodoMuted, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp))
+}
+
+private fun aiSubtitle(context: android.content.Context): String {
+    Ai.load(context)
+    Ai.version // read so the row updates when the provider, key or model changes
+    return when (Ai.mode) {
+        AiMode.OFF -> "Off · day brief and help with notes"
+        else -> Ai.sourceLabel(context) + (Ai.problem(context)?.let { " · not set up yet" } ?: "")
+    }
+}
+
+private fun todayWidgetsSubtitle(context: android.content.Context): String {
+    TodayWidgetStore.load(context)
+    TodayWidgetStore.version
+    val all = TodayWidgetStore.list(context)
+    val onToday = all.count { it.onToday }
+    return when {
+        all.isEmpty() -> "Create custom widgets, connect Gmail & feeds"
+        onToday == 0 -> "${all.size} saved · none on Today yet"
+        else -> "$onToday on Today · preview & manage connections"
+    }
 }

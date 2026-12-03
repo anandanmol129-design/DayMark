@@ -10,11 +10,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateContentSize
 import android.view.WindowManager
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.animation.togetherWith
@@ -36,11 +39,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,13 +62,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -79,10 +79,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -460,6 +462,9 @@ internal object FocusUi {
 // ---------------------------------------------------------------------------------------------
 // The page
 
+private const val FocusFolder = "focus"
+private val FocusCardShape = RoundedCornerShape(22.dp)
+
 @Composable
 internal fun FocusPage(
     trackers: List<BoardCard>,
@@ -467,58 +472,147 @@ internal fun FocusPage(
     onSetMinutes: (BoardCard, Int) -> Unit,
     onStop: () -> Unit,
     onDelete: (BoardCard) -> Unit,
+    onPlaceTrackers: (List<String>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val run = FocusClock.run
     val today = LocalDate.now().toEpochDay()
-    val todayTotal = focusedOn(trackers, today)
-    val todayCount = trackers.sumOf { t -> t.sessions.count { dayOf(it.startedAt) == today } }
+    val orderedTrackers = remember(trackers) {
+        trackers.sortedWith(compareBy<BoardCard> { it.listOrder == null }.thenBy { it.listOrder ?: 0 }.thenBy { it.createdAt })
+    }
+    val todayTotal = focusedOn(orderedTrackers, today)
+    val todayCount = orderedTrackers.sumOf { t -> t.sessions.count { dayOf(it.startedAt) == today } }
     // Which trackers are fanned out to show their history; tapping the card toggles it.
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
-    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
-        item(key = "header") {
-            Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(todayLabel(), color = TodoMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                    SettingsButton()
-                }
-                Text("Focus", color = TodoText, fontSize = 34.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                Text(
-                    when {
-                        todayCount > 0 -> "${spanText(todayTotal)} focused today · $todayCount session${if (todayCount == 1) "" else "s"}"
-                        trackers.isEmpty() -> "A timer for whatever you're working on"
-                        else -> "Nothing focused yet today"
-                    },
-                    color = TodoMuted, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-        }
-        if (run != null) item(key = "active") {
-            Box(Modifier.animateItem().padding(horizontal = 14.dp, vertical = 6.dp)) { ActiveSessionCard(run, onStop) }
-        }
-        if (trackers.isEmpty()) item(key = "empty") {
-            Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Glyph(ZenIcon.Timer, TodoMuted, 40.dp)
-                Text("Nothing to track yet", color = TodoText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
-                Text("Tap + to add what you spend time on", color = TodoMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-            }
-        } else {
-            item(key = "trackersLabel") { SectionLabel("Timers", trackers.size.toString(), modifier = Modifier.animateItem().padding(start = 14.dp, end = 14.dp, top = 8.dp)) }
-            items(trackers, key = { it.id }) { tracker ->
-                val open = tracker.id in expanded
-                // No placement spring: the stack's own height animates, and the cards below must follow it exactly.
-                Box(Modifier.animateItem(placementSpec = null).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    TrackerStack(
-                        tracker, today, open, running = run?.trackerId == tracker.id && !run.isBreak, busy = run != null,
-                        onToggle = { expanded = if (open) expanded - tracker.id else expanded + tracker.id },
-                        onStart = { onStart(tracker, focusMinutes(tracker)) },
-                        onSetMinutes = { onSetMinutes(tracker, it) },
-                        onEdit = { FocusUi.editor = tracker.id },
-                        onDelete = { onDelete(tracker) }
+    val haptic = LocalHapticFeedback.current
+    val dragScope = rememberCoroutineScope()
+    val drag = remember { TaskDragState(dragScope) }
+    drag.compactDragHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
+    drag.onTargetEnter = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+    drag.onSlotChange = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
+    drag.onLand = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) }
+    drag.extraBins = remember {
+        listOf(DragBin(ZenIcon.Pencil, { TodoBlue }) { tracker ->
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            FocusUi.editor = tracker.id
+        })
+    }
+    drag.onTrash = { tracker -> haptic.performHapticFeedback(HapticFeedbackType.Confirm); onDelete(tracker) }
+    drag.onPlace = { order, _ -> onPlaceTrackers(order) }
+    val order = remember(orderedTrackers) { orderedTrackers.map { it.id } }
+    SideEffect { if (drag.folderOrders[FocusFolder] != order) drag.folderOrders[FocusFolder] = order }
+    DragEffects(drag)
+    val shrinking = drag.card != null
+    val listState = rememberLazyListState()
+    Box(modifier) {
+        LazyColumn(
+            Modifier.fillMaxSize().dragScrollArea(drag, FocusFolder, listState),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item(key = "header") {
+                Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(todayLabel(), color = TodoMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                        SettingsButton()
+                    }
+                    Text("Focus", color = TodoText, fontSize = 34.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    Text(
+                        when {
+                            todayCount > 0 -> "${spanText(todayTotal)} focused today · $todayCount session${if (todayCount == 1) "" else "s"}"
+                            orderedTrackers.isEmpty() -> "A timer for whatever you're working on"
+                            else -> "Nothing focused yet today"
+                        },
+                        color = TodoMuted, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
+            if (run != null) item(key = "active") {
+                Box(Modifier.animateItem().padding(horizontal = 14.dp, vertical = 6.dp)) { ActiveSessionCard(run, onStop) }
+            }
+            if (orderedTrackers.isEmpty()) item(key = "empty") {
+                Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(ZenIcon.Timer, TodoMuted, 40.dp)
+                    Text("Nothing to track yet", color = TodoText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+                    Text("Tap + to add what you spend time on", color = TodoMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+            } else {
+                item(key = "trackersLabel") { SectionLabel("Timers", orderedTrackers.size.toString(), modifier = Modifier.animateItem().padding(start = 14.dp, end = 14.dp, top = 8.dp)) }
+                items(orderedTrackers, key = { it.id }) { tracker ->
+                    val open = tracker.id in expanded
+                    val trackerRunning = run?.trackerId == tracker.id && !run.isBreak
+                    // No placement spring: the stack's own height animates, and the cards below must follow it exactly.
+                    Column(Modifier.animateItem(placementSpec = null).padding(horizontal = 14.dp)) {
+                        if (shrinking && drag.reorderable && tracker.id != drag.card?.id) {
+                            val index = drag.siblings.indexOf(tracker.id)
+                            DropSlot(drag, index, startOpen = index == drag.originSlot)
+                        }
+                        Box(
+                            Modifier.padding(vertical = if (shrinking) 4.dp else 8.dp)
+                                .dragRow(drag, tracker, FocusFolder, order, FocusCardShape) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    expanded = if (open) expanded - tracker.id else expanded + tracker.id
+                                }
+                        ) {
+                            if (shrinking) {
+                                Surface(
+                                    color = TodoCard,
+                                    shape = FocusCardShape,
+                                    border = GlassStroke,
+                                    shadowElevation = if (Look.light) 2.dp else 0.dp,
+                                    modifier = Modifier.glassBlur(FocusCardShape).fillMaxWidth().height(56.dp)
+                                ) {
+                                    CompactFocusDragRow(tracker, running = trackerRunning)
+                                }
+                            } else {
+                                TrackerStack(
+                                    tracker, today, open, running = trackerRunning, busy = run != null,
+                                    onStart = { onStart(tracker, focusMinutes(tracker)) },
+                                    onSetMinutes = { onSetMinutes(tracker, it) }
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "slot-end") {
+                    if (shrinking && drag.reorderable) Box(Modifier.padding(horizontal = 14.dp)) {
+                        DropSlot(drag, drag.siblings.size, startOpen = drag.originSlot == drag.siblings.size)
+                    }
+                }
+            }
         }
+        TaskDragLayer(drag, FocusCardShape) { tracker ->
+            CompactFocusDragRow(tracker, running = run?.trackerId == tracker.id && !run.isBreak)
+        }
+    }
+}
+
+/** Compact 56dp tracker row shown during drag-to-reorder and inside the drag ghost. */
+@Composable
+private fun CompactFocusDragRow(tracker: BoardCard, running: Boolean) {
+    val color = habitColor(tracker)
+    Row(
+        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            tracker.title,
+            color = TodoText,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (running) "Running" else "${focusMinutes(tracker)} min",
+            color = if (running) color else TodoMuted,
+            fontSize = 13.sp,
+            fontWeight = if (running) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 
@@ -530,23 +624,21 @@ private const val STACK_HISTORY = 20
  * with its past sessions tucked behind it, peeking out underneath. Tapping the card fans the
  * sessions out into a list below it; tapping again gathers them back into the stack.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackerStack(
     tracker: BoardCard, today: Long, expanded: Boolean, running: Boolean, busy: Boolean,
-    onToggle: () -> Unit, onStart: () -> Unit, onSetMinutes: (Int) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit
+    onStart: () -> Unit, onSetMinutes: (Int) -> Unit
 ) {
     val history = remember(tracker.sessions) { tracker.sessions.asReversed().take(STACK_HISTORY) }
     val progress = remember { androidx.compose.animation.core.Animatable(if (expanded) 1f else 0f) }
     LaunchedEffect(expanded) {
         progress.animateTo(if (expanded) 1f else 0f, spring(dampingRatio = if (expanded) .72f else .82f, stiffness = if (expanded) 240f else 300f))
     }
-    val haptics = LocalHapticFeedback.current
     val color = habitColor(tracker)
     StackLayout(
         progress = { progress.value },
         top = {
-            TrackerCard(tracker, today, running, busy, expanded, onToggle = { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onToggle() }, onStart, onSetMinutes, onEdit, onDelete)
+            TrackerCard(tracker, today, running, busy, expanded, onStart, onSetMinutes)
         },
         count = if (history.isEmpty()) 1 else history.size,
         item = { i ->
@@ -618,11 +710,10 @@ private fun StackLayout(progress: () -> Float, top: @Composable () -> Unit, coun
 }
 
 /** The short card: colour, name and time so far, deep focus and start; then the timer lengths. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackerCard(
     tracker: BoardCard, today: Long, running: Boolean, busy: Boolean, expanded: Boolean,
-    onToggle: () -> Unit, onStart: () -> Unit, onSetMinutes: (Int) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit
+    onStart: () -> Unit, onSetMinutes: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val color = habitColor(tracker)
@@ -630,11 +721,9 @@ private fun TrackerCard(
     val todayMillis = remember(tracker.sessions, today) { tracker.sessions.filter { dayOf(it.startedAt) == today }.sumOf { it.focusedMillis } }
     val total = remember(tracker.sessions) { tracker.sessions.sumOf { it.focusedMillis } }
     val deep = tracker.id in FocusClock.deepTrackers
-    var menu by remember { mutableStateOf(false) }
-    var more by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(22.dp)
-    Surface(color = TodoCard, shape = shape, border = GlassStroke, shadowElevation = if (Look.light) 2.dp else 0.dp, modifier = Modifier.glassBlur(shape).fillMaxWidth().clip(shape).combinedClickable(onClick = onToggle, onLongClick = { menu = true })) {
+    val shape = FocusCardShape
+    Surface(color = TodoCard, shape = shape, border = GlassStroke, shadowElevation = if (Look.light) 2.dp else 0.dp, modifier = Modifier.glassBlur(shape).fillMaxWidth().clip(shape)) {
         Column(Modifier.padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(color))
@@ -652,10 +741,6 @@ private fun TrackerCard(
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     if (on && !DeepFocus.canOverlay(context)) FocusUi.deepSetup = tracker.id
                     else FocusClock.setDeepTracker(context, tracker.id, on)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
-                    DropdownMenuItem(text = { Text("Delete", color = Danger) }, onClick = { menu = false; onDelete() })
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -764,6 +849,7 @@ private fun LockGlyph(locked: Boolean, tint: Color, size: Dp) {
 @Composable
 private fun HoldToStart(color: Color, minutes: Int, running: Boolean, busy: Boolean, onStart: () -> Unit) {
     val haptics = LocalHapticFeedback.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val fill = remember { androidx.compose.animation.core.Animatable(0f) }
     var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val start by androidx.compose.runtime.rememberUpdatedState(onStart)
@@ -778,27 +864,37 @@ private fun HoldToStart(color: Color, minutes: Int, running: Boolean, busy: Bool
                 if (running) Modifier.clickable { FocusUi.fullScreen = true }
                 else if (!enabled) Modifier
                 else Modifier.pointerInput(Unit) {
-                    detectTapGestures(onPress = {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        coroutineScope {
-                            val holding = launch {
-                                var lastSecond = 0
-                                fill.animateTo(1f, tween(((1f - fill.value) * HOLD_TO_START_MS).toInt().coerceAtLeast(1), easing = LinearEasing)) {
-                                    val s = (value * HOLD_TO_START_MS / 1000f).toInt()
-                                    if (s > lastSecond) { lastSecond = s; haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
-                                }
-                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                                FocusUi.launchFrom = bounds?.let { it to color }
-                                start()
-                                fill.snapTo(0f)
+                        val holding = scope.launch {
+                            var lastSecond = 0
+                            fill.animateTo(1f, tween(((1f - fill.value) * HOLD_TO_START_MS).toInt().coerceAtLeast(1), easing = LinearEasing)) {
+                                val s = (value * HOLD_TO_START_MS / 1000f).toInt()
+                                if (s > lastSecond) { lastSecond = s; haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
                             }
-                            tryAwaitRelease()
-                            if (holding.isActive) {
-                                holding.cancel()
-                                launch { fill.animateTo(0f, spring(dampingRatio = .8f, stiffness = 300f)) }
-                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                            FocusUi.launchFrom = bounds?.let { it to color }
+                            start()
+                            fill.snapTo(0f)
                         }
-                    })
+                        val slop = viewConfiguration.touchSlop
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if ((change.position - down.position).getDistance() > slop) break
+                            change.consume()
+                        }
+                        if (holding.isActive) {
+                            holding.cancel()
+                            scope.launch { fill.animateTo(0f, spring(dampingRatio = .8f, stiffness = 300f)) }
+                        }
+                    }
                 }
             )
             .semantics { contentDescription = if (running) "Open the running session" else "Hold to start a $minutes minute session" },

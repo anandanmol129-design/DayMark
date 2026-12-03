@@ -94,8 +94,8 @@ object PinnedNotes {
         val pinned = ids(c)
         if (pinned.isEmpty() && !force) return
         val cards = snapshot.cards.associateBy { it.id }
-        // Private notes never show content in notifications; a deleted note has nothing to show.
-        val valid = pinned.filter { id -> cards[id]?.let { it.workspace == Workspace.NOTES && !it.isPrivate } == true }.toSet()
+        // Private notes and notebooks never show in notifications; a deleted note has nothing to show.
+        val valid = pinned.filter { id -> cards[id]?.let { it.workspace == Workspace.NOTES && !it.isPrivate && !it.isNotebook } == true }.toSet()
         if (valid != pinned) write(c, valid)
         (pinned - valid).forEach { cancel(c, it) }
         if (valid.isEmpty() || !Reminders.notificationsAllowed(c)) return

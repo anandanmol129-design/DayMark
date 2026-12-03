@@ -94,7 +94,13 @@ data class BoardCard(
     /** A Focus tracker's (TIMER card's) finished sessions, oldest first. See Focus.kt. */
     val sessions: List<FocusSession> = emptyList(),
     /** Place in its to-do folder when the user has arranged it by hand (0 = top); null keeps the automatic order. */
-    val listOrder: Int? = null
+    val listOrder: Int? = null,
+    /** Pinned to the top of its folder (notes & notebooks). */
+    val pinned: Boolean = false,
+    /** True when this card is a stacked notebook (folder inside a Notes folder). */
+    val isNotebook: Boolean = false,
+    /** For a note inside a notebook, the parent notebook card's [id]; empty otherwise. */
+    val notebookId: String = ""
 )
 
 data class BoardSnapshot(
@@ -236,6 +242,9 @@ private fun BoardCard.toJson() = JSONObject().apply {
     put("habitColor", habitColor); put("habitEvent", habitEvent)
     put("providerEventId", providerEventId ?: JSONObject.NULL)
     if (listOrder != null) put("listOrder", listOrder)
+    if (pinned) put("pinned", true)
+    if (isNotebook) put("isNotebook", true)
+    if (notebookId.isNotBlank()) put("notebookId", notebookId)
     if (sessions.isNotEmpty()) put("sessions", JSONArray().apply { sessions.forEach { put(it.toJson()) } })
 }
 
@@ -399,6 +408,9 @@ private fun JSONArray.toCards() = (0 until length()).map { i ->
         habitEvent = item.optBoolean("habitEvent"),
         providerEventId = if (item.isNull("providerEventId")) null else item.optLong("providerEventId").takeIf { it > 0 },
         sessions = item.optJSONArray("sessions").toSessions(),
-        listOrder = if (item.isNull("listOrder")) null else item.optInt("listOrder")
+        listOrder = if (item.isNull("listOrder")) null else item.optInt("listOrder"),
+        pinned = item.optBoolean("pinned"),
+        isNotebook = item.optBoolean("isNotebook"),
+        notebookId = item.optString("notebookId")
     )
 }

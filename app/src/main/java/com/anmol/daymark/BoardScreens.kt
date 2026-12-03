@@ -76,7 +76,13 @@ internal fun BoardScreen(
     calendarJump: Pair<Long, Int>? = null,
     privateOpen: Boolean = false,
     onTogglePrivate: (BoardCard) -> Unit = {},
-    onLockPrivate: () -> Unit = {}
+    onLockPrivate: () -> Unit = {},
+    onTogglePinned: (BoardCard) -> Unit = {},
+    onStackNotes: (BoardCard, BoardCard) -> Unit = { _, _ -> },
+    onUpdateNotebook: (BoardCard) -> Unit = {},
+    onRemoveFromNotebook: (BoardCard, String) -> Unit = { _, _ -> },
+    onUngroupNotebook: (BoardCard) -> Unit = {},
+    onAddNoteInNotebook: (BoardColumn, String) -> Unit = { _, _ -> }
 ) {
     val columns = snapshot.columnsFor(workspace)
     if (workspace == Workspace.CALENDAR) {
@@ -131,7 +137,14 @@ internal fun BoardScreen(
             privateOpen = privateOpen,
             onTogglePrivate = onTogglePrivate,
             onPlaceCards = onPlaceCards,
-            onLockPrivate = onLockPrivate
+            onLockPrivate = onLockPrivate,
+            onMovePage = onMovePage,
+            onTogglePinned = onTogglePinned,
+            onStackNotes = onStackNotes,
+            onUpdateNotebook = onUpdateNotebook,
+            onRemoveFromNotebook = onRemoveFromNotebook,
+            onUngroupNotebook = onUngroupNotebook,
+            onAddNoteInNotebook = onAddNoteInNotebook
         )
         return
     }

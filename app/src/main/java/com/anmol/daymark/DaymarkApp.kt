@@ -98,11 +98,14 @@ internal fun DaymarkApp(
     var showFolderDialog by rememberSaveable { mutableStateOf(false) }
     var showAppPicker by rememberSaveable { mutableStateOf(false) }
     var draftColumnId by rememberSaveable { mutableStateOf("") }
+    var draftNotebookId by rememberSaveable { mutableStateOf("") }
     var editingCardId by rememberSaveable { mutableStateOf<String?>(null) }
     var pageToDelete by remember { mutableStateOf<BoardPage?>(null) }
     var pageToRename by remember { mutableStateOf<BoardPage?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showCalendarSettings by rememberSaveable { mutableStateOf(false) }
+    var showAiSettings by rememberSaveable { mutableStateOf(false) }
+    var showWidgetStudio by rememberSaveable { mutableStateOf(false) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var viewingSave by remember { mutableStateOf<BoardCard?>(null) }
@@ -188,7 +191,8 @@ internal fun DaymarkApp(
     fun setPrivate(card: BoardCard) {
         val making = !card.isPrivate
         if (making && !PrivateVault.available(context)) { showMessage("Set a screen lock on your phone to use Private"); return }
-        update(snapshot.copy(cards = snapshot.cards.map { if (it.id == card.id) it.copy(isPrivate = making) else it }))
+        val childIds = if (card.isNotebook) snapshot.cards.filter { it.notebookId == card.id }.map { it.id }.toSet() else emptySet()
+        update(snapshot.copy(cards = snapshot.cards.map { if (it.id == card.id || it.id in childIds) it.copy(isPrivate = making) else it }))
         showMessage(if (making) "Moved to Private · hold Notes to open" else "Moved out of Private")
     }
 
@@ -215,7 +219,7 @@ internal fun DaymarkApp(
     }
 
     // Focus (Focus.kt): the things you time, the running session, and what happens when it ends.
-    val trackers = remember(snapshot.cards) { snapshot.cards.filter { it.kind == CardKind.TIMER }.sortedBy { it.createdAt } }
+    val trackers = remember(snapshot.cards) { snapshot.cards.filter { it.kind == CardKind.TIMER }.sortedWith(compareBy<BoardCard> { it.listOrder == null }.thenBy { it.listOrder ?: 0 }.thenBy { it.createdAt }) }
     remember { FocusClock.load(context) }
     // A deep session that outlived the app (an update, or the process being killed) gets its cover back.
     LaunchedEffect(Unit) { FocusClock.run?.let { DeepFocus.sync(context, it); FocusClock.refreshNotification(context) } }
@@ -458,7 +462,9 @@ internal fun DaymarkApp(
         }
     }
 
-    BackHandler(enabled = showSettings && !showCalendarSettings && !showStorage) { showSettings = false }
+    BackHandler(enabled = showSettings && !showCalendarSettings && !showStorage && !showAiSettings && !showWidgetStudio) { showSettings = false }
+    BackHandler(enabled = showAiSettings && !showWidgetStudio) { showAiSettings = false }
+    BackHandler(enabled = showWidgetStudio) { showWidgetStudio = false }
     BackHandler(enabled = showStorage) { showStorage = false }
     // Catch up on an automatic backup the background job hasn't got round to yet.
     LaunchedEffect(Unit) {
@@ -593,6 +599,7 @@ internal fun DaymarkApp(
                 } else if (workspace == Workspace.NOTES) {
                     val page = snapshot.notesPages.firstOrNull { it.id == selectedNotesPageId } ?: snapshot.notesPages.first()
                     draftColumnId = snapshot.columnsFor(page, Workspace.NOTES).first().id
+                    draftNotebookId = ""
                     showComposer = true
                 } else if (workspace == Workspace.TRACK && trackPage == 0) FocusUi.editor = ""
                 else if (workspace == Workspace.TRACK) { editingCardId = null; showComposer = true }
@@ -654,7 +661,11 @@ internal fun DaymarkApp(
                         showMessage("Session saved · ${formatDuration(ended - since)}")
                     }
                 },
-                onDelete = { card -> deleteWithUndo(deletedMessage(card, snapshot), setOf(card.id)) }
+                onDelete = { card -> deleteWithUndo(deletedMessage(card, snapshot), setOf(card.id)) },
+                onPlaceCards = { ids ->
+                    val place = ids.withIndex().associate { (n, id) -> id to n }
+                    update(snapshot.copy(cards = snapshot.cards.map { c -> place[c.id]?.let { c.copy(listOrder = it) } ?: c }))
+                }
             ) else if (shown == Workspace.TRACK) HabitsScreen(
                 habits = habits,
                 onToggleDay = ::toggleHabitDay,
@@ -669,6 +680,10 @@ internal fun DaymarkApp(
                 onStopFocus = { finishFocus(completed = false) },
                 onDeleteTracker = ::deleteTracker,
                 onPlaceHabits = { ids ->
+                    val place = ids.withIndex().associate { (n, id) -> id to n }
+                    update(snapshot.copy(cards = snapshot.cards.map { c -> place[c.id]?.let { c.copy(listOrder = it) } ?: c }))
+                },
+                onPlaceTrackers = { ids ->
                     val place = ids.withIndex().associate { (n, id) -> id to n }
                     update(snapshot.copy(cards = snapshot.cards.map { c -> place[c.id]?.let { c.copy(listOrder = it) } ?: c }))
                 }
@@ -687,16 +702,31 @@ internal fun DaymarkApp(
                 onAddColumn = { showColumnDialog = true },
                 onNewPage = { if (workspace == Workspace.NOTES) showFolderDialog = true else showPageDialog = true },
                 onMoveCard = { card, column ->
-                    // A task moved to another folder drops its hand-placed spot and lands at the top there.
-                    update(snapshot.copy(cards = snapshot.cards.map { if (it.id == card.id) it.copy(columnId = column.id, listOrder = null) else it }))
-                    if (card.workspace == Workspace.TODOS) showMessage("Moved to ${column.name}")
+                    // A task or notebook moved to another folder drops its hand-placed spot and lands at the top there.
+                    val childIds = if (card.isNotebook) snapshot.cards.filter { it.notebookId == card.id }.map { it.id }.toSet() else emptySet()
+                    update(snapshot.copy(cards = snapshot.cards.map {
+                        when {
+                            it.id == card.id -> it.copy(columnId = column.id, listOrder = null)
+                            it.id in childIds -> it.copy(columnId = column.id)
+                            else -> it
+                        }
+                    }))
+                    if (card.workspace == Workspace.TODOS || card.workspace == Workspace.NOTES) showMessage("Moved to ${column.name}")
                 },
                 onPlaceCards = { ids, movedId, column ->
-                    // A folder's tasks in their new hand-set order; a task dragged in from another folder also changes list.
+                    // A folder's tasks/notes in their new hand-set order; a card dragged in from another folder also changes list.
                     val place = ids.withIndex().associate { (i, id) -> id to i }
+                    val movedCard = movedId?.let { id -> snapshot.cards.firstOrNull { it.id == id } }
+                    val movedChildIds = if (movedCard?.isNotebook == true && column != null) {
+                        snapshot.cards.filter { it.notebookId == movedCard.id }.map { it.id }.toSet()
+                    } else emptySet()
                     update(snapshot.copy(cards = snapshot.cards.map { c ->
                         val placed = place[c.id]?.let { c.copy(listOrder = it) } ?: c
-                        if (c.id == movedId && column != null) placed.copy(columnId = column.id) else placed
+                        when {
+                            c.id == movedId && column != null -> placed.copy(columnId = column.id)
+                            c.id in movedChildIds && column != null -> placed.copy(columnId = column.id)
+                            else -> placed
+                        }
                     }))
                     if (movedId != null && column != null) showMessage("Moved to ${column.name}")
                 },
@@ -723,19 +753,93 @@ internal fun DaymarkApp(
                     }
                 },
                 onLaunchApp = { card -> launchTarget(context, card)?.let(::showMessage) },
-                onDelete = { card -> deleteWithUndo(deletedMessage(card, snapshot), setOf(card.id)) },
+                onDelete = { card ->
+                    val doomed = setOf(card.id) + if (card.isNotebook) {
+                        snapshot.cards.filter { it.notebookId == card.id }.map { it.id }.toSet()
+                    } else emptySet()
+                    deleteWithUndo(deletedMessage(card, snapshot), doomed)
+                },
                 onPickImages = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onVoice = ::startVoiceCapture,
-                onAddCard = { column -> draftColumnId = column.id; showComposer = true },
+                onAddCard = { column -> draftColumnId = column.id; draftNotebookId = ""; showComposer = true },
                 onDeletePage = { if (snapshot.todoPages.any { p -> p.id == it.id }) deleteTodoFolder(it) else pageToDelete = it },
                 onRenamePage = { pageToRename = it },
-                onMovePage = { id, to -> update(snapshot.copy(todoPages = movePage(snapshot.todoPages, snapshot.todoPages.indexOfFirst { it.id == id }, to))) },
-                onEditCard = { card -> editingCardId = card.id; draftColumnId = card.columnId; showComposer = true },
+                onMovePage = { id, to ->
+                    when {
+                        snapshot.todoPages.any { it.id == id } ->
+                            update(snapshot.copy(todoPages = movePage(snapshot.todoPages, snapshot.todoPages.indexOfFirst { it.id == id }, to)))
+                        id != DEFAULT_SAVED_PAGE_ID && snapshot.notesPages.any { it.id == id } -> {
+                            val savedPage = snapshot.notesPages.firstOrNull { it.id == DEFAULT_SAVED_PAGE_ID }
+                            val movable = snapshot.notesPages.filter { it.id != DEFAULT_SAVED_PAGE_ID }
+                            val reordered = movePage(movable, movable.indexOfFirst { it.id == id }, to)
+                            update(snapshot.copy(notesPages = if (savedPage != null) reordered + savedPage else reordered))
+                        }
+                    }
+                },
+                onEditCard = { card -> editingCardId = card.id; draftColumnId = card.columnId; draftNotebookId = ""; showComposer = true },
                 onImportCalendar = ::requestCalendarImport,
                 calendarJump = calendarJump,
                 privateOpen = privateOpen,
                 onTogglePrivate = ::setPrivate,
-                onLockPrivate = { PrivateVault.lock() }
+                onLockPrivate = { PrivateVault.lock() },
+                onTogglePinned = { card ->
+                    update(snapshot.copy(cards = snapshot.cards.map { if (it.id == card.id) it.copy(pinned = !it.pinned) else it }))
+                    showMessage(if (!card.pinned) "Pinned to top" else "Unpinned from top")
+                },
+                onStackNotes = { dragged, target ->
+                    if (target.isNotebook) {
+                        update(snapshot.copy(cards = snapshot.cards.map {
+                            if (it.id == dragged.id) it.copy(notebookId = target.id, columnId = target.columnId, isPrivate = target.isPrivate, pinned = false, listOrder = null)
+                            else it
+                        }))
+                        showMessage("Added to ${target.title.ifBlank { "Notebook" }}")
+                    } else {
+                        val nb = BoardCard(
+                            workspace = Workspace.NOTES,
+                            columnId = target.columnId,
+                            kind = CardKind.NOTE,
+                            title = target.title.ifBlank { "Notebook" },
+                            isNotebook = true,
+                            isPrivate = target.isPrivate,
+                            pinned = target.pinned || dragged.pinned,
+                            listOrder = target.listOrder
+                        )
+                        update(snapshot.copy(cards = listOf(nb) + snapshot.cards.map {
+                            when (it.id) {
+                                target.id -> it.copy(notebookId = nb.id, columnId = nb.columnId, isPrivate = nb.isPrivate, pinned = false, listOrder = 0)
+                                dragged.id -> it.copy(notebookId = nb.id, columnId = nb.columnId, isPrivate = nb.isPrivate, pinned = false, listOrder = 1)
+                                else -> it
+                            }
+                        }))
+                        showMessage("Notebook created")
+                    }
+                },
+                onUpdateNotebook = { updated ->
+                    val old = snapshot.cards.firstOrNull { it.id == updated.id }
+                    if (old != null && old.imagePath.isNotBlank() && old.imagePath != updated.imagePath) {
+                        runCatching { java.io.File(old.imagePath).delete() }
+                    }
+                    update(snapshot.copy(cards = snapshot.cards.map { if (it.id == updated.id) updated else it }))
+                },
+                onRemoveFromNotebook = { note, targetColumnId ->
+                    update(snapshot.copy(cards = snapshot.cards.map {
+                        if (it.id == note.id) it.copy(notebookId = "", columnId = targetColumnId, listOrder = null) else it
+                    }))
+                    showMessage("Moved out of notebook")
+                },
+                onUngroupNotebook = { notebook ->
+                    if (notebook.imagePath.isNotBlank()) runCatching { java.io.File(notebook.imagePath).delete() }
+                    update(snapshot.copy(cards = snapshot.cards.filterNot { it.id == notebook.id }.map {
+                        if (it.notebookId == notebook.id) it.copy(notebookId = "", listOrder = null) else it
+                    }))
+                    showMessage("Notebook ungrouped")
+                },
+                onAddNoteInNotebook = { column, notebookId ->
+                    draftColumnId = column.id
+                    draftNotebookId = notebookId
+                    editingCardId = null
+                    showComposer = true
+                }
             )
             }
            }
@@ -762,7 +866,31 @@ internal fun DaymarkApp(
             onShareBackup = ::shareBackup,
             onRestore = { pickBackup.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
             onImportCalendar = { showCalendarSettings = true },
-            onOpenStorage = { showStorage = true }
+            onOpenStorage = { showStorage = true },
+            onOpenAi = { showAiSettings = true },
+            onOpenWidgets = { showWidgetStudio = true }
+        )
+    }
+
+    // Settings › AI: cloud or on-phone model for the day brief and the note assistant.
+    AnimatedVisibility(
+        visible = showAiSettings,
+        enter = fadeIn(tween(220)) + slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 6 },
+        exit = fadeOut(tween(180)) + slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 6 }
+    ) {
+        AiSettingsScreen(onBack = { showAiSettings = false }, onOpenWidgets = { showWidgetStudio = true })
+    }
+
+    // Settings › Today widgets: create, connect Gmail/feeds, visually check & add to Today.
+    AnimatedVisibility(
+        visible = showWidgetStudio,
+        enter = fadeIn(tween(220)) + slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 6 },
+        exit = fadeOut(tween(180)) + slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 6 }
+    ) {
+        TodayWidgetStudioScreen(
+            snapshot = snapshot,
+            onOpenAi = { showAiSettings = true },
+            onBack = { showWidgetStudio = false }
         )
     }
 
@@ -926,7 +1054,7 @@ internal fun DaymarkApp(
             selectedApp = pendingAppChoice,
             editing = editing,
             initialDay = composerDay,
-            onDismiss = { showComposer = false; pendingAppChoice = null; editingCardId = null; composerDay = null },
+            onDismiss = { showComposer = false; pendingAppChoice = null; editingCardId = null; composerDay = null; draftNotebookId = "" },
             onPickApp = { showAppPicker = true },
             onSave = { draft ->
               composerDay = null
@@ -943,13 +1071,17 @@ internal fun DaymarkApp(
                 }))
                 showComposer = false
                 editingCardId = null
+                draftNotebookId = ""
                 showMessage(when { editing.workspace == Workspace.NOTES -> "Note updated"; editing.kind == CardKind.EVENT -> "Event updated"; else -> "Task updated" })
               } else {
                 // A note made while Private is open stays private.
-                val saved = cardFromDraft(workspace, draft, snapshot).let { if (workspace == Workspace.NOTES && privateOpen) it.copy(isPrivate = true) else it }
+                val saved = cardFromDraft(workspace, draft, snapshot)
+                    .let { if (workspace == Workspace.NOTES && privateOpen) it.copy(isPrivate = true) else it }
+                    .let { if (workspace == Workspace.NOTES && draftNotebookId.isNotBlank()) it.copy(notebookId = draftNotebookId) else it }
                 update(snapshot.copy(cards = listOf(saved) + snapshot.cards))
                 showComposer = false
                 pendingAppChoice = null
+                draftNotebookId = ""
                 showMessage(when (workspace) {
                     Workspace.TODOS -> "Task added"
                     Workspace.CALENDAR -> "Added to your calendar"

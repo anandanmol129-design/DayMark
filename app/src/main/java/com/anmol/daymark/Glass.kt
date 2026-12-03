@@ -75,13 +75,14 @@ internal fun GlassBackdrop(content: @Composable () -> Unit) {
             }
         }
     }) {
-        // The tab colour lighting the edges fades across when the tab changes (only the backdrop redraws).
-        val glow by androidx.compose.animation.animateColorAsState(Look.accent.fill, androidx.compose.animation.core.tween(450), label = "edgeGlow")
+        // The tab's two-tone colours lighting the top and bottom edges fade across when the tab changes (only the backdrop redraws).
+        val topGlow by androidx.compose.animation.animateColorAsState(Look.accent.topGlow, androidx.compose.animation.core.tween(480), label = "topEdgeGlow")
+        val bottomGlow by androidx.compose.animation.animateColorAsState(Look.accent.bottomGlow, androidx.compose.animation.core.tween(480), label = "bottomEdgeGlow")
         if (light) {
-            // Material surfaces sit on a calm cream, lit by the tab's colour from beyond the top and bottom edges.
+            // Material surfaces sit on a calm cream, lit by the tab's colours from beyond the top and bottom edges.
             Canvas(Modifier.fillMaxSize()) {
                 drawRect(TodoBackground)
-                drawEdgeGlow(glow, EdgeGlowStrength)
+                drawEdgeGlow(topGlow, bottomGlow, EdgeGlowStrength)
             }
         } else {
             // Record the scene once per frame; glass panels reuse the blurred copy without redrawing.
@@ -96,7 +97,7 @@ internal fun GlassBackdrop(content: @Composable () -> Unit) {
                 }
             ) {
                 val clock = rememberBackdropClock(paused = { SystemClock.uptimeMillis() - lastTouch[0] < 1500 })
-                Canvas(Modifier.fillMaxSize()) { drawBackdrop(clock.value); drawEdgeGlow(glow, EdgeGlowStrength) }
+                Canvas(Modifier.fillMaxSize()) { drawBackdrop(clock.value); drawEdgeGlow(topGlow, bottomGlow, EdgeGlowStrength) }
             }
         }
         // The content stays in one place whichever look is showing, so flipping the theme keeps its state.

@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -63,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -156,6 +158,23 @@ internal fun GroupedTaskListScreen(
 
     // A held task floats over everything here (chips included), so the screen sits in a Box with the drag layer on top.
     val drag = remember { TaskDragState(scope) }
+    val barState = rememberFolderBarState(chips)
+    val haptic = LocalHapticFeedback.current
+    drag.onTargetEnter = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+    drag.onTrash = { card -> haptic.performHapticFeedback(HapticFeedbackType.Confirm); onDelete(card) }
+    drag.onPlace = { order, toPage ->
+        val moved = drag.card?.id.takeIf { toPage != null }
+        onPlaceCards(order, moved, toPage?.let { id -> allColumns.firstOrNull { it.pageId == id } })
+    }
+    drag.onSlotChange = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
+    drag.onLand = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) }
+    // While a task is held: the folders turn at the screen edges (not from up among the chips), the slot's list scrolls
+    // near its ends, and chips near the ends of their row scroll into reach.
+    DragEffects(
+        drag, pager = if (columnsMode) pagerState else null, pageIds = pages.map { it.id },
+        blockTurn = { barState.inChipBand(it) },
+        onFrame = { barState.autoScrollChips(drag) }
+    )
     Box(Modifier.fillMaxSize()) {
     // No folder-colour wash: the page takes the tab's own glow from the backdrop, like every other tab.
     Column(Modifier.fillMaxSize()) {
@@ -172,160 +191,30 @@ internal fun GroupedTaskListScreen(
             LayoutToggle(Layouts.TASKS)
             SettingsButton()
         }
-        // Folders as chips; swiping the list below moves between them too. Long-press: menu (release in place) or drag to reorder.
-        val density = LocalDensity.current
-        val spacingPx = with(density) { 8.dp.toPx() }
-        val edgePx = with(density) { 56.dp.toPx() }
-        val touchSlop = LocalViewConfiguration.current.touchSlop
-        val haptic = LocalHapticFeedback.current
-        var dragOrder by remember { mutableStateOf<List<BoardPage>?>(null) }
-        var draggingId by remember { mutableStateOf<String?>(null) }
-        var menuFor by remember { mutableStateOf<String?>(null) }
-        var rowRootX by remember { mutableFloatStateOf(0f) }
-        var rowWidth by remember { mutableFloatStateOf(0f) }
-        var rowRootY by remember { mutableFloatStateOf(0f) }
-        var rowHeight by remember { mutableFloatStateOf(0f) }
-        var fingerX by remember { mutableFloatStateOf(0f) }
-        // The dragged chip rides under the finger: its offset is (finger - grab point) minus where the row currently lays it out, measured every
-        // frame, so it stays put when the list re-anchors after a swap or scrolls.
-        var grabDx by remember { mutableFloatStateOf(0f) }
-        var dragNatural by remember { mutableFloatStateOf(0f) }
-        var lastSwap by remember { mutableLongStateOf(0L) }
-        val chipBounds = remember { HashMap<String, Pair<Float, Float>>() } // page id -> (left in window, width)
-        val selectedChipId = current?.id
-        /** Moves the dragged chip past a neighbour once its centre has crossed that neighbour's centre. At most one swap per 120 ms so the layout can catch up. */
-        fun settleSwaps() {
-            val order = dragOrder ?: return
-            val id = draggingId ?: return
-            if (System.currentTimeMillis() - lastSwap < 120) return
-            val wi = chipBounds[id]?.second ?: return
-            val i = order.indexOfFirst { it.id == id }
-            val center = rowRootX + fingerX - grabDx + wi / 2
-            val wr = order.getOrNull(i + 1)?.let { chipBounds[it.id]?.second ?: wi }
-            val wl = order.getOrNull(i - 1)?.let { chipBounds[it.id]?.second ?: wi }
-            val to = when {
-                wr != null && center > dragNatural + wi + spacingPx + wr / 2 -> i + 1
-                wl != null && center < dragNatural - spacingPx - wl / 2 -> i - 1
-                else -> return
-            }
-            dragOrder = movePage(order, i, to)
-            lastSwap = System.currentTimeMillis()
-        }
-        // Dropping a held task: a folder chip under the finger moves it there, the trash deletes it.
-        val bandPx = with(density) { 22.dp.toPx() }
-        fun inChipBand(f: Offset) = f.y in (rowRootY - bandPx)..(rowRootY + rowHeight + bandPx)
-        fun pageOf(card: BoardCard) = allColumns.firstOrNull { it.id == card.columnId }?.pageId
-        drag.onHover = {
-            val f = drag.finger
-            val own = drag.card?.let(::pageOf)
-            val page = if (!inChipBand(f)) null else chipBounds.entries
-                .firstOrNull { (_, b) -> f.x >= b.first - spacingPx / 2 && f.x <= b.first + b.second + spacingPx / 2 }?.key?.takeIf { it != own }
-            if (page != null && page != drag.hoverPage) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-            drag.hoverPage = page
-        }
-        drag.onTargetEnter = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-        drag.onTrash = { card -> haptic.performHapticFeedback(HapticFeedbackType.Confirm); onDelete(card) }
-        drag.onDrop = { card ->
-            val page = drag.hoverPage
-            val target = page?.let { id -> allColumns.firstOrNull { it.pageId == id } }
-            when {
-                target != null -> {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm); onMoveCard(card, target)
-                    chipBounds[page]?.let { (left, width) -> Offset(left + width / 2, rowRootY + rowHeight / 2) }
-                }
-                else -> null
-            }
-        }
-        drag.onPlace = { order, toPage ->
-            val moved = drag.card?.id.takeIf { toPage != null }
-            onPlaceCards(order, moved, toPage?.let { id -> allColumns.firstOrNull { it.pageId == id } })
-        }
-        drag.onSlotChange = { haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
-        drag.onLand = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) }
-        // While a task is held: the folders turn at the screen edges (not from up among the chips), the slot's list scrolls
-        // near its ends, and chips near the ends of their row scroll into reach.
-        DragEffects(
-            drag, pager = if (columnsMode) pagerState else null, pageIds = pages.map { it.id },
-            blockTurn = { inChipBand(it) },
-            onFrame = {
-                val f = drag.finger
-                val x = f.x - rowRootX
-                val dir = if (!inChipBand(f)) 0f else if (x < edgePx) -1f else if (x > rowWidth - edgePx) 1f else 0f
-                if (dir != 0f) { chips.scrollBy(dir * 14f); drag.onHover() }
+        FolderChipBar(
+            pages = pages,
+            selectedPageId = current?.id.orEmpty(),
+            drag = drag,
+            chipsState = chips,
+            barState = barState,
+            cardColumnToPage = { card -> allColumns.firstOrNull { it.id == card.columnId }?.pageId },
+            countFor = { page ->
+                val ids = allColumns.filter { it.pageId == page.id }.map { it.id }.toSet()
+                cards.count { it.columnId in ids }
+            },
+            deleteLabel = { _, count -> if (count > 0) "Delete · $count task${if (count == 1) "" else "s"}" else "Delete" },
+            canDelete = { it.id != DEFAULT_TODO_PAGE_ID },
+            onSelectPage = { _, index ->
+                scope.launch { if (columnsMode) pagerState.animateScrollToPage(index, animationSpec = PageSpring) else listState.animateScrollToItem(index) }
+            },
+            onMovePage = onMovePage,
+            onRenamePage = onRenamePage,
+            onDeletePage = onDeletePage,
+            onNewPage = onNewPage,
+            onDropCardOnPage = { card, page ->
+                allColumns.firstOrNull { it.pageId == page.id }?.let { target -> onMoveCard(card, target) }
             }
         )
-        LazyRow(
-            state = chips, contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.onGloballyPositioned { val p = it.positionInRoot(); rowRootX = p.x; rowRootY = p.y; rowWidth = it.size.width.toFloat(); rowHeight = it.size.height.toFloat() }.pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val rootX = rowRootX + down.position.x
-                    val hit = chipBounds.entries.firstOrNull { (_, b) -> rootX >= b.first && rootX <= b.first + b.second }?.key ?: return@awaitEachGesture
-                    // Not awaitLongPressOrCancellation: the chip's own click already consumed the press, which that helper treats as a cancel.
-                    var cancelled = false
-                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        while (true) {
-                            val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
-                            if (c == null || !c.pressed || (c.position - down.position).getDistance() > touchSlop) { cancelled = true; break }
-                        }
-                    }
-                    if (cancelled) return@awaitEachGesture
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    var total = 0f
-                    var started = false
-                    fingerX = down.position.x
-                    var autoScroll: Job? = null
-                    // From here the gesture is ours: consume everything so the row doesn't scroll and the chip doesn't also get a click.
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        val dx = change.positionChange().x
-                        fingerX = change.position.x
-                        change.consume()
-                        if (!change.pressed) break
-                        total += dx
-                        if (!started && kotlin.math.abs(total) > touchSlop) {
-                            started = true
-                            grabDx = rootX - (chipBounds[hit]?.first ?: rootX); dragNatural = chipBounds[hit]?.first ?: rootX
-                            draggingId = hit; dragOrder = latestPages.value; lastSwap = 0L
-                            autoScroll = scope.launch {
-                                while (true) {
-                                    val dir = if (fingerX < edgePx) -1f else if (fingerX > rowWidth - edgePx) 1f else 0f
-                                    if (dir != 0f) { chips.scrollBy(dir * 18f); settleSwaps() }
-                                    delay(16)
-                                }
-                            }
-                            settleSwaps()
-                        } else if (started) settleSwaps()
-                    }
-                    autoScroll?.cancel()
-                    if (started) {
-                        val to = dragOrder?.indexOfFirst { it.id == hit } ?: -1
-                        dragOrder = null; draggingId = null
-                        if (to >= 0) onMovePage(hit, to)
-                    } else menuFor = hit
-                }
-            }
-        ) {
-            itemsIndexed(dragOrder ?: pages, key = { _, page -> page.id }) { _, page ->
-                val taskCount = remember(cards, allColumns, page.id) { val ids = allColumns.filter { it.pageId == page.id }.map { it.id }.toSet(); cards.count { it.columnId in ids } }
-                val dragged = draggingId == page.id
-                DisposableEffect(page.id) { onDispose { chipBounds.remove(page.id) } }
-                FolderChip(
-                    page.name, folderColor(page), selected = page.id == selectedChipId,
-                    onRename = { onRenamePage(page) },
-                    onDelete = if (page.id == DEFAULT_TODO_PAGE_ID) null else ({ onDeletePage(page) }),
-                    taskCount = taskCount,
-                    menuOpen = menuFor == page.id, onMenuDismiss = { menuFor = null },
-                    lifted = dragged || drag.hoverPage == page.id, offset = { if (dragged) rowRootX + fingerX - grabDx - dragNatural else 0f },
-                    modifier = (if (dragged) Modifier.zIndex(1f) else Modifier.animateItem()).onGloballyPositioned { chipBounds[page.id] = it.positionInRoot().x to it.size.width.toFloat(); if (draggingId == page.id) dragNatural = it.positionInRoot().x }
-                ) {
-                    val index = pages.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
-                    scope.launch { if (columnsMode) pagerState.animateScrollToPage(index, animationSpec = PageSpring) else listState.animateScrollToItem(index) }
-                }
-            }
-            item(key = "new-folder") { FolderChip("+", Color.Transparent, selected = false, onClick = onNewPage) }
-        }
         Spacer(Modifier.height(8.dp))
         val folderCards: @Composable (BoardPage, Boolean) -> Unit = { page, inList ->
             val listIds = allColumns.filter { it.pageId == page.id }.map { it.id }.toSet()
@@ -368,13 +257,242 @@ internal fun GroupedTaskListScreen(
     }
 }
 
+/** Shared geometry & scroll state for [FolderChipBar] so [DragEffects] can coordinate chip-band hover and auto-scroll. */
+@Stable
+internal class FolderBarState(
+    val chipsState: LazyListState,
+    internal val spacingPx: Float,
+    internal val edgePx: Float,
+    internal val bandPx: Float
+) {
+    internal var rowRootX by mutableFloatStateOf(0f)
+    internal var rowRootY by mutableFloatStateOf(0f)
+    internal var rowWidth by mutableFloatStateOf(0f)
+    internal var rowHeight by mutableFloatStateOf(0f)
+    internal val chipBounds = HashMap<String, Pair<Float, Float>>() // page id -> (left in window, width)
+
+    /** True while [finger] is over or near the chip strip, suppressing edge page turns. */
+    fun inChipBand(finger: Offset): Boolean = finger.y in (rowRootY - bandPx)..(rowRootY + rowHeight + bandPx)
+
+    /** Scrolls the chip row horizontally when a dragged card lingers near its left or right edge. */
+    suspend fun autoScrollChips(drag: TaskDragState) {
+        val f = drag.finger
+        val x = f.x - rowRootX
+        val dir = if (!inChipBand(f)) 0f else if (x < edgePx) -1f else if (x > rowWidth - edgePx) 1f else 0f
+        if (dir != 0f) {
+            chipsState.scrollBy(dir * 14f)
+            drag.onHover()
+        }
+    }
+}
+
+/** Remembers a [FolderBarState] wired to [chipsState]. */
+@Composable
+internal fun rememberFolderBarState(chipsState: LazyListState = rememberLazyListState()): FolderBarState {
+    val density = LocalDensity.current
+    val spacingPx = with(density) { 8.dp.toPx() }
+    val edgePx = with(density) { 56.dp.toPx() }
+    val bandPx = with(density) { 22.dp.toPx() }
+    return remember(chipsState, spacingPx, edgePx, bandPx) { FolderBarState(chipsState, spacingPx, edgePx, bandPx) }
+}
+
+/**
+ * Reusable horizontal bar of folder chips: supports selecting, long-press context menu (Edit / Delete),
+ * dragging chips to reorder, and dropping a dragged card onto a chip to move it to that folder.
+ */
+@Composable
+internal fun FolderChipBar(
+    pages: List<BoardPage>,
+    selectedPageId: String,
+    drag: TaskDragState,
+    chipsState: LazyListState = rememberLazyListState(),
+    barState: FolderBarState = rememberFolderBarState(chipsState),
+    cardColumnToPage: (BoardCard) -> String?,
+    countFor: (BoardPage) -> Int,
+    deleteLabel: (BoardPage, Int) -> String,
+    canDelete: (BoardPage) -> Boolean,
+    canRename: (BoardPage) -> Boolean = { true },
+    canReorder: (BoardPage) -> Boolean = { true },
+    canDropCard: (BoardCard, BoardPage) -> Boolean = { _, _ -> true },
+    allowNew: Boolean = true,
+    onSelectPage: (BoardPage, Int) -> Unit,
+    onMovePage: (String, Int) -> Unit,
+    onRenamePage: (BoardPage) -> Unit,
+    onDeletePage: (BoardPage) -> Unit,
+    onNewPage: () -> Unit,
+    onDropCardOnPage: (BoardCard, BoardPage) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val latestPages = rememberUpdatedState(pages)
+    val latestCardToPage = rememberUpdatedState(cardColumnToPage)
+    val latestCanReorder = rememberUpdatedState(canReorder)
+    val latestCanDrop = rememberUpdatedState(canDropCard)
+    val latestOnMovePage = rememberUpdatedState(onMovePage)
+    val latestOnDropCard = rememberUpdatedState(onDropCardOnPage)
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    val haptic = LocalHapticFeedback.current
+    var dragOrder by remember { mutableStateOf<List<BoardPage>?>(null) }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var fingerX by remember { mutableFloatStateOf(0f) }
+    // The dragged chip rides under the finger: its offset is (finger - grab point) minus where the row currently lays it out, measured every
+    // frame, so it stays put when the list re-anchors after a swap or scrolls.
+    var grabDx by remember { mutableFloatStateOf(0f) }
+    var dragNatural by remember { mutableFloatStateOf(0f) }
+    var lastSwap by remember { mutableLongStateOf(0L) }
+
+    /** Moves the dragged chip past a neighbour once its centre has crossed that neighbour's centre. At most one swap per 120 ms so the layout can catch up. */
+    fun settleSwaps() {
+        val order = dragOrder ?: return
+        val id = draggingId ?: return
+        if (System.currentTimeMillis() - lastSwap < 120) return
+        val wi = barState.chipBounds[id]?.second ?: return
+        val i = order.indexOfFirst { it.id == id }
+        val center = barState.rowRootX + fingerX - grabDx + wi / 2
+        val wr = order.getOrNull(i + 1)?.let { barState.chipBounds[it.id]?.second ?: wi }
+        val wl = order.getOrNull(i - 1)?.let { barState.chipBounds[it.id]?.second ?: wi }
+        val to = when {
+            wr != null && center > dragNatural + wi + barState.spacingPx + wr / 2 -> i + 1
+            wl != null && center < dragNatural - barState.spacingPx - wl / 2 -> i - 1
+            else -> return
+        }
+        val targetPage = order.getOrNull(to) ?: return
+        if (!latestCanReorder.value(targetPage)) return
+        dragOrder = movePage(order, i, to)
+        lastSwap = System.currentTimeMillis()
+    }
+
+    drag.onHover = {
+        val f = drag.finger
+        val held = drag.card
+        val own = held?.let { latestCardToPage.value(it) }
+        val page = if (!barState.inChipBand(f)) null else barState.chipBounds.entries
+            .firstOrNull { (_, b) -> f.x >= b.first - barState.spacingPx / 2 && f.x <= b.first + b.second + barState.spacingPx / 2 }
+            ?.key
+            ?.takeIf { id ->
+                id != own && (held == null || latestPages.value.firstOrNull { it.id == id }?.let { target -> latestCanDrop.value(held, target) } == true)
+            }
+        if (page != null && page != drag.hoverPage) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        drag.hoverPage = page
+    }
+    drag.onDrop = { card ->
+        val pageId = drag.hoverPage
+        val target = pageId?.let { id -> latestPages.value.firstOrNull { it.id == id } }
+        if (target != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            latestOnDropCard.value(card, target)
+            barState.chipBounds[pageId]?.let { (left, width) ->
+                Offset(left + width / 2, barState.rowRootY + barState.rowHeight / 2)
+            }
+        } else null
+    }
+
+    LazyRow(
+        state = barState.chipsState,
+        contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .onGloballyPositioned {
+                val p = it.positionInRoot()
+                barState.rowRootX = p.x
+                barState.rowRootY = p.y
+                barState.rowWidth = it.size.width.toFloat()
+                barState.rowHeight = it.size.height.toFloat()
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val rootX = barState.rowRootX + down.position.x
+                    val hit = barState.chipBounds.entries.firstOrNull { (_, b) -> rootX >= b.first && rootX <= b.first + b.second }?.key ?: return@awaitEachGesture
+                    // Not awaitLongPressOrCancellation: the chip's own click already consumed the press, which that helper treats as a cancel.
+                    var cancelled = false
+                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                            if (c == null || !c.pressed || (c.position - down.position).getDistance() > touchSlop) { cancelled = true; break }
+                        }
+                    }
+                    if (cancelled) return@awaitEachGesture
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    var total = 0f
+                    var started = false
+                    fingerX = down.position.x
+                    var autoScroll: Job? = null
+                    val hitReorderable = latestPages.value.firstOrNull { it.id == hit }?.let { latestCanReorder.value(it) } == true
+                    // From here the gesture is ours: consume everything so the row doesn't scroll and the chip doesn't also get a click.
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        val dx = change.positionChange().x
+                        fingerX = change.position.x
+                        change.consume()
+                        if (!change.pressed) break
+                        total += dx
+                        if (!started && hitReorderable && kotlin.math.abs(total) > touchSlop) {
+                            started = true
+                            grabDx = rootX - (barState.chipBounds[hit]?.first ?: rootX)
+                            dragNatural = barState.chipBounds[hit]?.first ?: rootX
+                            draggingId = hit
+                            dragOrder = latestPages.value
+                            lastSwap = 0L
+                            autoScroll = scope.launch {
+                                while (true) {
+                                    val dir = if (fingerX < barState.edgePx) -1f else if (fingerX > barState.rowWidth - barState.edgePx) 1f else 0f
+                                    if (dir != 0f) { barState.chipsState.scrollBy(dir * 18f); settleSwaps() }
+                                    delay(16)
+                                }
+                            }
+                            settleSwaps()
+                        } else if (started) settleSwaps()
+                    }
+                    autoScroll?.cancel()
+                    if (started) {
+                        val to = dragOrder?.indexOfFirst { it.id == hit } ?: -1
+                        dragOrder = null
+                        draggingId = null
+                        if (to >= 0) latestOnMovePage.value(hit, to)
+                    } else menuFor = hit
+                }
+            }
+    ) {
+        itemsIndexed(dragOrder ?: pages, key = { _, page -> page.id }) { _, page ->
+            val count = remember(page.id, pages, countFor) { countFor(page) }
+            val dragged = draggingId == page.id
+            val deletable = canDelete(page)
+            val renamable = canRename(page)
+            DisposableEffect(page.id) { onDispose { barState.chipBounds.remove(page.id) } }
+            FolderChip(
+                page.name,
+                folderColor(page),
+                selected = page.id == selectedPageId,
+                onRename = if (renamable) ({ onRenamePage(page) }) else null,
+                onDelete = if (!deletable) null else ({ onDeletePage(page) }),
+                deleteText = deleteLabel(page, count),
+                menuOpen = menuFor == page.id,
+                onMenuDismiss = { menuFor = null },
+                lifted = dragged || drag.hoverPage == page.id,
+                offset = { if (dragged) barState.rowRootX + fingerX - grabDx - dragNatural else 0f },
+                modifier = (if (dragged) Modifier.zIndex(1f) else Modifier.animateItem()).onGloballyPositioned {
+                    barState.chipBounds[page.id] = it.positionInRoot().x to it.size.width.toFloat()
+                    if (draggingId == page.id) dragNatural = it.positionInRoot().x
+                }
+            ) {
+                val index = pages.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
+                onSelectPage(page, index)
+            }
+        }
+        if (allowNew) item(key = "new-folder") { FolderChip("+", Color.Transparent, selected = false, onClick = onNewPage) }
+    }
+}
+
 /**
  * A folder chip. Long-press handling (menu or drag-to-reorder) lives on the row that holds the chips ([menuOpen] is driven from there);
- * [offset]/[lifted] show the chip riding under the finger while it is dragged. [onDelete] is null for the built-in Inbox.
+ * [offset]/[lifted] show the chip riding under the finger while it is dragged. [onDelete] is null for built-in non-deletable folders.
  */
 @Composable
 private fun FolderChip(
-    label: String, tint: Color, selected: Boolean, onRename: (() -> Unit)? = null, onDelete: (() -> Unit)? = null, taskCount: Int = 0,
+    label: String, tint: Color, selected: Boolean, onRename: (() -> Unit)? = null, onDelete: (() -> Unit)? = null,
+    deleteText: String = "Delete",
     menuOpen: Boolean = false, onMenuDismiss: () -> Unit = {}, lifted: Boolean = false, offset: () -> Float = { 0f },
     modifier: Modifier = Modifier, onClick: () -> Unit
 ) {
@@ -398,10 +516,10 @@ private fun FolderChip(
                     .tabUnderline(underline, lineColor)
             )
         }
-        DropdownMenu(expanded = menuOpen && onRename != null, onDismissRequest = onMenuDismiss) {
-            DropdownMenuItem(text = { Text("Edit") }, onClick = { onMenuDismiss(); onRename?.invoke() })
+        DropdownMenu(expanded = menuOpen && (onRename != null || onDelete != null), onDismissRequest = onMenuDismiss) {
+            if (onRename != null) DropdownMenuItem(text = { Text("Edit") }, onClick = { onMenuDismiss(); onRename() })
             if (onDelete != null) DropdownMenuItem(
-                text = { Text(if (taskCount > 0) "Delete · $taskCount task${if (taskCount == 1) "" else "s"}" else "Delete", color = Danger) },
+                text = { Text(deleteText, color = Danger) },
                 onClick = { onMenuDismiss(); onDelete() }
             )
         }

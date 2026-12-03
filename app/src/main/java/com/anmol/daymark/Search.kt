@@ -63,11 +63,17 @@ internal fun searchBoard(snapshot: BoardSnapshot, query: String): List<SearchHit
     if (q.isEmpty()) return emptyList()
     val columnById = snapshot.columns.associateBy { it.id }
     val pageNames = (snapshot.todoPages + snapshot.notesPages).associate { it.id to it.name }
-    fun place(card: BoardCard) = columnById[card.columnId]?.let { pageNames[it.pageId] ?: it.name }.orEmpty()
+    val notebookTitles = snapshot.cards.filter { it.isNotebook }.associate { it.id to it.title.ifBlank { "Notebook" } }
+    fun place(card: BoardCard): String {
+        val folderName = columnById[card.columnId]?.let { pageNames[it.pageId] ?: it.name }.orEmpty()
+        val nbTitle = card.notebookId.takeIf { it.isNotBlank() }?.let { notebookTitles[it] }
+        return if (nbTitle != null && folderName.isNotBlank()) "$folderName › $nbTitle" else nbTitle ?: folderName
+    }
     return snapshot.cards.mapNotNull { card ->
         // Embedded picture lines are file paths, not text the user wrote.
         if (card.kind == CardKind.TIMER) return@mapNotNull null // time trackers are hidden for now
         if (card.isPrivate) return@mapNotNull null // private notes never show outside their locked section
+        if (card.isNotebook) return@mapNotNull null // tapping hits opens real notes, not notebook containers
         // Only split the text into lines when it matches at all: saved transcripts can run to tens of thousands of words.
         val matchedLine = if (!card.details.contains(q, true)) null
             else card.details.lineSequence().filterNot { it.trim().startsWith("![") }.firstOrNull { it.contains(q, true) }?.let { line ->
@@ -127,7 +133,7 @@ internal fun SearchScreen(snapshot: BoardSnapshot, onClose: () -> Unit, onOpen: 
         Modifier.fillMaxSize()
             .drawBehind {
                 drawRect(TodoBackground)
-                blurred?.let { drawBlurred(it) } ?: drawEdgeGlow(Look.accent.fill, EdgeGlowStrength) // the blurred backdrop already carries it
+                blurred?.let { drawBlurred(it) } ?: drawEdgeGlow(Look.accent.topGlow, Look.accent.bottomGlow, EdgeGlowStrength) // the blurred backdrop already carries it
                 drawRect(PageTint)
             }
             .pointerInput(Unit) { detectTapGestures { } }
