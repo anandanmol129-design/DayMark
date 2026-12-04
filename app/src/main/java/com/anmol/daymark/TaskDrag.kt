@@ -236,28 +236,31 @@ internal class TaskDragState(private val scope: CoroutineScope) {
      * between rows d-1 and d, so it only moves on when the block leaves it: no flicker at the edges.
      */
     fun updateSlot() {
-        if (!holding || !reorderable || !hasMoved) return
+        if (!holding || !hasMoved) return
         if (hoverPage != null || overBin) {
             stackTargetId = null
-            slot = -1
+            if (reorderable) slot = -1
             return
         }
         val heldCard = card
+        val stackCandidates = if (reorderable) siblings else folderOrders[slotPage]?.filter { it != heldCard?.id }.orEmpty()
+        val yInset = if (reorderable) 0.24f else 0.12f
         val stackCandidate = if (heldCard != null) {
-            siblings.firstOrNull { id ->
+            stackCandidates.firstOrNull { id ->
                 if (!canStack(heldCard, id)) return@firstOrNull false
                 val r = rowBounds[id] ?: return@firstOrNull false
                 if (r.width <= 0f || r.height <= 0f) return@firstOrNull false
-                finger.x in r.left..r.right && finger.y in (r.top + r.height * .24f)..(r.bottom - r.height * .24f)
+                finger.x in r.left..r.right && finger.y in (r.top + r.height * yInset)..(r.bottom - r.height * yInset)
             }
         } else null
         if (stackCandidate != null) {
             if (stackCandidate != stackTargetId) onTargetEnter()
             stackTargetId = stackCandidate
-            slot = -1
+            if (reorderable) slot = -1
             return
         }
         stackTargetId = null
+        if (!reorderable) return
         var d = if (slot >= 0) slot else lastSlot
         // The block's drawn centre (a tall one is drawn smaller, about the point it's held by).
         val centre = if (compactDragHeightPx > 0f) finger.y else finger.y + (size.height / 2f - grab.y) * compact
@@ -356,8 +359,8 @@ internal fun Modifier.dragRow(
         .layout { m, c -> val p = m.measure(c); layout(p.width, if (lifted && drag.reorderable) 0 else p.height) { p.place(0, 0) } }
         .onGloballyPositioned {
             bounds[0] = it.positionInRoot(); bounds[1] = Offset(it.size.width.toFloat(), it.size.height.toFloat())
-            if (report && !lifted && folderOrder != null) {
-                drag.rowCenters[card.id] = bounds[0].y + it.size.height / 2f
+            if (report && !lifted) {
+                if (folderOrder != null) drag.rowCenters[card.id] = bounds[0].y + it.size.height / 2f
                 drag.rowBounds[card.id] = it.boundsInRoot()
             }
         }

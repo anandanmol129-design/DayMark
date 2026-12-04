@@ -24,8 +24,8 @@ android {
         applicationId = "com.anmol.daymark"
         minSdk = 31
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.26.0"
+        versionCode = 35
+        versionName = "1.27.0"
         // Optional default Google Desktop OAuth credentials for one-tap browser Gmail sign-in (set in local.properties).
         buildConfigField("String", "GMAIL_OAUTH_CLIENT_ID", quoteForBuildConfig(localProp("gmail.oauth.clientId")))
         buildConfigField("String", "GMAIL_OAUTH_CLIENT_SECRET", quoteForBuildConfig(localProp("gmail.oauth.clientSecret")))

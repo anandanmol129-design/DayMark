@@ -54,6 +54,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.text.font.FontWeight
@@ -186,6 +187,107 @@ object Markdown {
         }
     }
 
+    /**
+     * Editor view of a line where `==` highlight markers are hidden from the rendered text while keeping
+     * all other markdown markers dimmed and returning monotonic offset maps between raw and rendered indices.
+     */
+    internal fun styledForEditingHiddenHighlights(text: String, base: Color): EditingTransform {
+        val spans = inlineSpans(text)
+        val n = text.length
+        val openMarker = BooleanArray(n)
+        val closeMarker = BooleanArray(n)
+        spans.forEach { span ->
+            if (span.kind == InlineKind.HIGHLIGHT && span.markers.size >= 2) {
+                span.markers.first().forEach { if (it in openMarker.indices) openMarker[it] = true }
+                span.markers.last().forEach { if (it in closeMarker.indices) closeMarker[it] = true }
+            }
+        }
+        val hidden = BooleanArray(n) { openMarker[it] || closeMarker[it] }
+        val origToTrans = IntArray(n + 1)
+        val out = StringBuilder(n)
+        val keptIndices = IntArray(n)
+        var keptCount = 0
+        for (i in 0 until n) {
+            origToTrans[i] = keptCount
+            if (!hidden[i]) {
+                out.append(text[i])
+                keptIndices[keptCount++] = i
+            }
+        }
+        origToTrans[n] = keptCount
+
+        val transToOrig = IntArray(keptCount + 1)
+        for (t in 0..keptCount) {
+            val leftOrig = if (t == 0) 0 else keptIndices[t - 1] + 1
+            val rightOrig = if (t == keptCount) n else keptIndices[t]
+            var k = leftOrig
+            while (k < rightOrig && closeMarker[k]) k++
+            transToOrig[t] = k
+        }
+
+        val styled = buildAnnotatedString {
+            append(out.toString())
+            spans.forEach { span ->
+                val start = origToTrans[span.whole.first]
+                val end = origToTrans[(span.whole.last + 1).coerceAtMost(n)]
+                if (start < end) addStyle(inlineStyle(span.kind), start, end)
+                if (span.kind != InlineKind.HIGHLIGHT) {
+                    span.markers.forEach { markerRange ->
+                        val ms = origToTrans[markerRange.first]
+                        val me = origToTrans[(markerRange.last + 1).coerceAtMost(n)]
+                        if (ms < me) {
+                            addStyle(
+                                SpanStyle(
+                                    color = base.copy(alpha = .35f),
+                                    fontWeight = FontWeight.Normal,
+                                    fontStyle = FontStyle.Normal,
+                                    textDecoration = TextDecoration.None,
+                                    background = Color.Transparent
+                                ),
+                                ms,
+                                me
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return EditingTransform(styled, origToTrans, transToOrig)
+    }
+
+    /** Multi-line [OffsetMapping] matching [styledForEditingHiddenHighlights] joined by `\n`. */
+    internal fun hiddenHighlightOffsetMapping(fullText: String): OffsetMapping {
+        val parts = fullText.split('\n')
+        val lineTransforms = parts.map { styledForEditingHiddenHighlights(it, Color.Unspecified) }
+        return buildHiddenHighlightOffsetMapping(parts, lineTransforms, fullText.length)
+    }
+
+    internal fun buildHiddenHighlightOffsetMapping(
+        parts: List<String>,
+        lineTransforms: List<EditingTransform>,
+        fullLength: Int
+    ): OffsetMapping {
+        val origToTrans = IntArray(fullLength + 1)
+        var origBase = 0
+        var transBase = 0
+        parts.forEachIndexed { index, part ->
+            val line = lineTransforms[index]
+            for (k in 0..part.length) origToTrans[origBase + k] = transBase + line.origToTrans[k]
+            origBase += part.length + 1
+            transBase += line.text.length + if (index < parts.lastIndex) 1 else 0
+        }
+        val transToOrig = IntArray(transBase + 1)
+        origBase = 0
+        var tCursor = 0
+        parts.forEachIndexed { index, part ->
+            val map = lineTransforms[index].transToOrig
+            for (t in map.indices) transToOrig[tCursor + t] = origBase + map[t]
+            origBase += part.length + 1
+            tCursor += map.size
+        }
+        return ArrayOffsetMapping(origToTrans, transToOrig)
+    }
+
     fun inlineStyle(kind: InlineKind) = when (kind) {
         InlineKind.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
         InlineKind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
@@ -290,6 +392,19 @@ enum class InlineKind { BOLD, ITALIC, STRIKE, HIGHLIGHT, CODE, LINK }
 
 /** [whole] covers the markers too; [markers] are the syntax characters ("**", "`", "[", "](url)"). */
 data class InlineSpan(val kind: InlineKind, val whole: IntRange, val markers: List<IntRange>)
+
+internal data class EditingTransform(val text: AnnotatedString, val origToTrans: IntArray, val transToOrig: IntArray)
+
+internal class ArrayOffsetMapping(
+    private val origToTrans: IntArray,
+    private val transToOrig: IntArray
+) : OffsetMapping {
+    override fun originalToTransformed(offset: Int): Int =
+        origToTrans[offset.coerceIn(0, origToTrans.lastIndex)]
+
+    override fun transformedToOriginal(offset: Int): Int =
+        transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
+}
 
 private val InlineCode = Regex("`[^`\n]+`")
 private val InlineLink = Regex("""\[([^\]\n]+)]\(([^)\s]+)\)""")

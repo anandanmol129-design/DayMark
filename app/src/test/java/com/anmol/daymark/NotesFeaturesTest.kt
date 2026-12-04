@@ -82,4 +82,23 @@ class NotesFeaturesTest {
             ordered
         )
     }
+
+    @Test
+    fun bringIntoViewDeltaScrollsNormallyClampsAndAvoidsTightViewportJitter() {
+        // Cursor well inside visible area -> no scroll.
+        assertEquals(0f, calculateNoteBringIntoViewDelta(100f, 30f, 600f, 100f, 24f, 50, 500), 0.01f)
+
+        // Cursor below visible bottom minus margin -> scrolls down.
+        assertEquals(14f, calculateNoteBringIntoViewDelta(460f, 30f, 600f, 100f, 24f, 50, 500), 0.01f)
+
+        // Clamped to remaining scroll range when near bottom.
+        assertEquals(5f, calculateNoteBringIntoViewDelta(460f, 30f, 600f, 100f, 24f, 495, 500), 0.01f)
+
+        // Tight viewport where margins would overlap: effective margin shrinks so cursor stays settled without oscillation.
+        val tight = calculateNoteBringIntoViewDelta(20f, 30f, 200f, 130f, 48f, 100, 500)
+        assertEquals(0f, tight, 0.01f)
+
+        // Deadzone suppresses sub-pixel jitter.
+        assertEquals(0f, calculateNoteBringIntoViewDelta(23.5f, 30f, 600f, 100f, 24f, 50, 500), 0.01f)
+    }
 }

@@ -51,10 +51,12 @@ object WidgetActions {
     const val HABITS_OPEN = "com.anmol.daymark.widget.HABITS_OPEN"
     /** Opens the Focus page beside Habits (from the focus timer's notifications). */
     const val FOCUS_OPEN = "com.anmol.daymark.focus.OPEN"
+    /** Opens the Today tab (from an AI home screen widget). */
+    const val TODAY_OPEN = "com.anmol.daymark.widget.TODAY_OPEN"
     private const val EXTRA_TARGET = "folder"
     private const val EXTRA_DAY = "day"
     private const val PREFS = "daymark_settings"
-    private val appActions = setOf(TASKS_OPEN, TASKS_ADD, CALENDAR_OPEN, CALENDAR_ADD, NOTE_OPEN, CARD_EDIT, HABITS_OPEN, FOCUS_OPEN)
+    private val appActions = setOf(TASKS_OPEN, TASKS_ADD, CALENDAR_OPEN, CALENDAR_ADD, NOTE_OPEN, CARD_EDIT, HABITS_OPEN, FOCUS_OPEN, TODAY_OPEN)
 
     fun requestFrom(intent: Intent?): WidgetRequest? {
         val action = intent?.action?.takeIf { it in appActions } ?: return null
@@ -98,6 +100,7 @@ object WidgetActions {
         MonthWidgets.refreshAll(context)
         EventsWidgets.refreshAll(context)
         NoteWidgetProvider.refresh(context)
+        AiHomeWidgetProvider.refresh(context)
         HabitWidgets.refreshAll(context)
         WidgetClock.schedule(context)
     }

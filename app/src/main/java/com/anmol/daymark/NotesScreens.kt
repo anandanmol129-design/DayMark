@@ -213,9 +213,8 @@ internal fun NotesPagesScreen(
     }
     drag.canStack = { dragged, targetId ->
         !dragged.isNotebook &&
-            dragged.columnId !in savedColumns &&
             dragged.id != targetId &&
-            targetId !in savedCardIds
+            ((dragged.columnId in savedColumns) == (targetId in savedCardIds))
     }
     drag.onStack = { dragged, targetId ->
         val target = latestCards.value.firstOrNull { it.id == targetId }
@@ -370,8 +369,10 @@ internal fun NotesPagesScreen(
         }
         // A held save is drawn as its tile, a held note/notebook as a compact row.
         TaskDragLayer(drag, if (isNoteDrag) CompactNoteShape else NoteShape) { note ->
-            if (note.columnId in savedColumns) SaveTileContent(note)
-            else CompactNoteDragRow(note, childrenByNotebook[note.id]?.size ?: 0, isStackTarget = false, inCard = false)
+            if (note.columnId in savedColumns) {
+                if (note.isNotebook) SavedNotebookTileContent(note, childrenByNotebook[note.id].orEmpty())
+                else SaveTileContent(note)
+            } else CompactNoteDragRow(note, childrenByNotebook[note.id]?.size ?: 0, isStackTarget = false, inCard = false)
         }
     }
 
@@ -783,20 +784,16 @@ private fun NotesFolderPage(
 ) {
     val folder = page?.let { target -> allColumns.firstOrNull { it.pageId == target.id } }
     val isSaved = page?.id == DEFAULT_SAVED_PAGE_ID
-    val folderNotes = if (isSaved) {
-        cards.filter { it.columnId == folder?.id }.sortedByDescending { it.createdAt }
-    } else {
-        cards.filter { it.columnId == folder?.id && it.notebookId.isBlank() }.let(::notesInOrder)
-    }
+    val folderNotes = cards.filter { it.columnId == folder?.id && it.notebookId.isBlank() }.let(::notesInOrder)
     val folderId = page?.id.orEmpty()
-    if (!isSaved && page != null) {
+    if (page != null) {
         val order = folderNotes.map { it.id }
         SideEffect { if (drag.folderOrders[folderId] != order) drag.folderOrders[folderId] = order }
     }
     val slotsHere = !isSaved && drag.card != null && drag.reorderable && drag.slotPage == folderId
 
     Column(modifier) {
-        val displayCount = if (isSaved) folderNotes.size else cards.count { it.columnId == folder?.id && !it.isNotebook }
+        val displayCount = cards.count { it.columnId == folder?.id && !it.isNotebook }
         Text(
             (if (privateOpen) "$displayCount private " else "$displayCount ") +
                 if (isSaved) "save${if (displayCount == 1) "" else "s"}" else "note${if (displayCount == 1) "" else "s"}",
@@ -805,7 +802,15 @@ private fun NotesFolderPage(
             modifier = Modifier.padding(start = 22.dp, bottom = 4.dp)
         )
         if (isSaved && folderNotes.isNotEmpty()) {
-            SavedGrid(folderNotes, drag, folderId, onOpen = onEditCard, modifier = Modifier.weight(1f).fillMaxWidth())
+            SavedGrid(
+                saves = folderNotes,
+                childrenByNotebook = childrenByNotebook,
+                drag = drag,
+                folderId = folderId,
+                onOpen = onEditCard,
+                onOpenNotebook = onOpenNotebook,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
         } else if (folderNotes.isEmpty() && !slotsHere) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(bottom = 40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Glyph(if (privateOpen) ZenIcon.Lock else if (isSaved) ZenIcon.Bookmark else ZenIcon.Note, TodoMuted.copy(alpha = .7f), 44.dp)

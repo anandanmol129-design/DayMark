@@ -507,8 +507,11 @@ internal fun TodayScreen(
         else -> null
     }
 
-    val columnParts = orderedKeys.filter { it != "brief" }.mapNotNull { key ->
+    val columnParts = orderedKeys.mapNotNull { key ->
         when {
+            key == "brief" -> TodayPart("brief", "Your day") { _ ->
+                TodayBriefCard(agenda, today, nowMinute)
+            }
             key.startsWith("widget:") -> widgetMap[key]?.let { w ->
                 TodayPart(key, w.title.ifBlank { "Widget" }) { _ ->
                     TodayWidgetCard(spec = w, storeVersion = widgetVersion, controller = widgetController)
@@ -612,7 +615,6 @@ internal fun TodayScreen(
             } else {
                 Column(Modifier.fillMaxSize()) {
                     header()
-                    TodayBriefCard(agenda, today, nowMinute)
                     if (agenda.clear) clearPanel()
                     val pager = rememberPagerState(pageCount = { columnParts.size })
                     val scope = rememberCoroutineScope()

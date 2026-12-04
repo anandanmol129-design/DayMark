@@ -90,10 +90,10 @@ internal object NoteAssist {
         "Use only what it says. No heading, no preamble."
 
     fun system(note: String?): String =
-        if (note == null) "You are the assistant inside Daymark, a personal planner and notes app. Answer helpfully and briefly, in plain text. $FORMAT"
+        if (note == null) "You are the assistant inside Daymark, a personal planner and notes app. Answer helpfully and briefly, in plain text. You can read and create or update the user's tasks, events, habits, and notes using your DayMark tools when asked. $FORMAT"
         else "You help the user with one of their notes in Daymark, a personal notes and planner app. Reply in the language the note is written in. " +
             "$FORMAT\nAnswer questions about the note briefly and plainly, using only what it says; if it doesn't say, tell them so. " +
-            "You may explain or simplify parts of it. You can see the whole conversation, including summaries and tidy-ups you wrote earlier." +
+            "You may explain or simplify parts of it, and when asked you can use your DayMark tools to create or update tasks, events, habits, or notes from it. You can see the whole conversation, including summaries and tidy-ups you wrote earlier." +
             "\n\n<note>\n$note\n</note>"
 
     /** What is sent for a button press; the chat shows only the button's label. */
@@ -193,6 +193,7 @@ internal class Exchange(val task: NoteTask, val question: String, var sent: Stri
     var error by mutableStateOf<String?>(null)
     var status by mutableStateOf<AiStatus?>(null)
     var progress by mutableStateOf<String?>(null)
+    var toolLabels by mutableStateOf<List<String>>(emptyList())
 }
 
 /** Chats saved with a note: one small JSON file per note in the app's private storage, never sent anywhere. */
@@ -283,7 +284,25 @@ internal fun AssistantChatSheet(note: NoteContext?, onDismiss: () -> Unit) {
                     }
                 }
                 exchange.sent = request
-                ask(exchange, system, history + AiTurn(true, request), replyTokens, if (task == NoteTask.SUMMARY) AiEffort.LOW else AiEffort.MEDIUM)
+                if (task == NoteTask.ASK) {
+                    val (tools, executor) = AiTools.resolveForAssistant(context)
+                    val runResult = AiTools.runWithTools(
+                        context = context,
+                        tools = tools,
+                        executor = executor,
+                        baseSystemPrompt = system,
+                        turns = history + AiTurn(true, request),
+                        maxTokens = replyTokens,
+                        effort = AiEffort.MEDIUM,
+                        onStatus = { st -> scope.launch(Dispatchers.Main) { exchange.status = st } },
+                        onToolActivity = { act -> scope.launch(Dispatchers.Main) { exchange.progress = act } },
+                        onStreamVisible = { vis -> scope.launch(Dispatchers.Main) { exchange.reply = vis } }
+                    )
+                    exchange.toolLabels = runResult.toolLogs.map { it.label }.distinct()
+                    runResult.finalReply
+                } else {
+                    ask(exchange, system, history + AiTurn(true, request), replyTokens, if (task == NoteTask.SUMMARY) AiEffort.LOW else AiEffort.MEDIUM)
+                }
             }.onSuccess { full ->
                 // Keep what was really sent for a part-by-part summary short in the history: the label stands in for it.
                 if (exchange.sent.length > 4000 && task == NoteTask.SUMMARY) exchange.sent = "Summarise this note."
@@ -409,6 +428,14 @@ private fun ExchangeView(exchange: Exchange, working: Boolean, note: NoteContext
             modifier = if (exchange.task == NoteTask.ASK) Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp)).background(TodoCardRaised).padding(horizontal = 12.dp, vertical = 8.dp) else Modifier
         )
         exchange.progress?.let { Text(it, color = TodoBlue, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+        if (exchange.toolLabels.isNotEmpty()) {
+            Text(
+                "Used: " + exchange.toolLabels.joinToString(" · "),
+                color = TodoBlue,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
         if (exchange.reply.isNotBlank()) SelectionContainer { AiMarkdown(exchange.reply, Modifier.padding(top = 8.dp)) }
         else if (!exchange.done && exchange.status == null && exchange.progress == null) Text("Thinking…", color = TodoMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         if (Ai.mode == AiMode.LOCAL) AiStatusLine(exchange.status, Modifier.padding(top = 8.dp))

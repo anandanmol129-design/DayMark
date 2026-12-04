@@ -43,13 +43,15 @@ internal object AiTools {
     private val TOOL_CALL_PATTERN = Regex("(?is)<tool_call\\b[^>]*>(.*?)</tool_call>")
     private val UNCLOSED_TOOL_CALL_START = Regex("(?is)<tool_call\\b")
 
-    /** Resolves enabled Gmail & MCP tools and an executor for [spec]. */
+    /** Resolves enabled DayMark, Gmail, and MCP tools and an executor for [spec]. */
     fun resolveForWidget(
         context: Context,
         spec: TodayWidgetSpec
     ): Pair<List<AiToolDef>, suspend (AiToolCall) -> Result<String>> {
         val defs = mutableListOf<AiToolDef>()
         val handlers = LinkedHashMap<String, suspend (String) -> Result<String>>()
+
+        DaymarkAiTools.register(context, defs, handlers)
 
         if (spec.includeGmail && GmailConnector.isConnected(context)) {
             defs += AiToolDef(
@@ -157,6 +159,24 @@ internal object AiTools {
         return defs to executor
     }
 
+    /** Resolves built-in DayMark read/write tools for the general and note assistant chat. */
+    fun resolveForAssistant(
+        context: Context
+    ): Pair<List<AiToolDef>, suspend (AiToolCall) -> Result<String>> {
+        val defs = mutableListOf<AiToolDef>()
+        val handlers = LinkedHashMap<String, suspend (String) -> Result<String>>()
+        DaymarkAiTools.register(context, defs, handlers)
+        val executor: suspend (AiToolCall) -> Result<String> = { call ->
+            val handler = handlers[call.name]
+            if (handler == null) {
+                Result.failure(IllegalArgumentException("Unknown or disabled tool: ${call.name}"))
+            } else {
+                withContext(Dispatchers.IO) { handler(call.argumentsJson) }
+            }
+        }
+        return defs to executor
+    }
+
     /**
      * Runs a talkable widget chat turn, automatically looping up to [maxRounds] when the model
      * requests tools via `<tool_call>...</tool_call>`.
@@ -174,6 +194,35 @@ internal object AiTools {
         onStreamVisible: (String) -> Unit = {}
     ): AiToolRunResult {
         val (tools, executor) = resolveForWidget(context, spec)
+        return runWithTools(
+            context = context,
+            tools = tools,
+            executor = executor,
+            baseSystemPrompt = baseSystemPrompt,
+            turns = turns,
+            maxTokens = maxTokens,
+            effort = effort,
+            maxRounds = maxRounds,
+            onStatus = onStatus,
+            onToolActivity = onToolActivity,
+            onStreamVisible = onStreamVisible
+        )
+    }
+
+    /** Runs a multi-round `<tool_call>` chat turn with an explicit toolset and executor. */
+    suspend fun runWithTools(
+        context: Context,
+        tools: List<AiToolDef>,
+        executor: suspend (AiToolCall) -> Result<String>,
+        baseSystemPrompt: String,
+        turns: List<AiTurn>,
+        maxTokens: Int = 2500,
+        effort: AiEffort = AiEffort.MEDIUM,
+        maxRounds: Int = 4,
+        onStatus: (AiStatus) -> Unit = {},
+        onToolActivity: (String?) -> Unit = {},
+        onStreamVisible: (String) -> Unit = {}
+    ): AiToolRunResult {
         if (tools.isEmpty()) {
             val streamBuf = StringBuilder()
             val reply = Ai.stream(
@@ -270,8 +319,9 @@ internal object AiTools {
 
     /** Formats tool documentation and `<tool_call>` instructions for the system prompt. */
     internal fun toolsPromptSection(tools: List<AiToolDef>): String = buildString {
+        appendLine("Today's date is ${java.time.LocalDate.now()}.")
         appendLine("Live tools connected for this conversation:")
-        appendLine("You may call a tool when you need fresher, deeper, or searched details beyond the summary already shown.")
+        appendLine("You may call tools to read or write DayMark tasks, events, habits, and notes, or to fetch live external details.")
         appendLine("To invoke one or more tools, emit ONLY `<tool_call>` blocks and wait for `<tool_result>` before giving your final answer or `<widget_data>`:")
         appendLine("""<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>""")
         appendLine()
@@ -308,7 +358,19 @@ internal object AiTools {
         return trimmed.trim()
     }
 
-    private fun extractJsonStringField(jsonObj: String, fieldName: String): String {
+    internal fun hasJsonField(jsonObj: String, fieldName: String): Boolean =
+        findTopLevelFieldValueStart(jsonObj, fieldName) != null
+
+    internal fun extractJsonBoolField(jsonObj: String, fieldName: String, default: Boolean): Boolean {
+        val valStart = findTopLevelFieldValueStart(jsonObj, fieldName) ?: return default
+        return when {
+            jsonObj.startsWith("true", valStart) -> true
+            jsonObj.startsWith("false", valStart) -> false
+            else -> default
+        }
+    }
+
+    internal fun extractJsonStringField(jsonObj: String, fieldName: String): String {
         val valStart = findTopLevelFieldValueStart(jsonObj, fieldName) ?: return ""
         if (valStart >= jsonObj.length || jsonObj[valStart] != '"') return ""
         val out = StringBuilder()
@@ -339,7 +401,7 @@ internal object AiTools {
         return out.toString()
     }
 
-    private fun extractJsonIntField(jsonObj: String, fieldName: String, default: Int): Int {
+    internal fun extractJsonIntField(jsonObj: String, fieldName: String, default: Int): Int {
         val valStart = findTopLevelFieldValueStart(jsonObj, fieldName) ?: return default
         var i = valStart
         while (i < jsonObj.length && (jsonObj[i] == '-' || jsonObj[i] in '0'..'9')) i++

@@ -29,11 +29,12 @@ internal enum class WidgetRefresh(val label: String) {
     ON_OPEN("On open")
 }
 
-/** Persistent specification and status of one custom AI widget on Today. */
+/** Persistent specification and status of one built-in AI widget on Today. */
 internal data class TodayWidgetSpec(
     val id: String = UUID.randomUUID().toString(),
+    val templateId: String = "",
     val title: String,
-    val prompt: String,
+    val prompt: String = "",
     val interaction: WidgetInteraction = WidgetInteraction.TALKABLE,
     val refresh: WidgetRefresh = WidgetRefresh.DAILY,
     val includeDaymark: Boolean = false,
@@ -63,61 +64,599 @@ internal data class WidgetChatMessage(
     val toolLabels: List<String> = emptyList()
 )
 
-/** Starter template shown when creating a new Today AI widget. */
-internal data class WidgetPreset(
+/** A curated built-in Today AI widget with a pre-built HTML template and JSON schema. */
+internal data class BuiltInWidget(
+    val id: String,
     val name: String,
     val subtitle: String,
-    val spec: TodayWidgetSpec
+    val defaultSpec: TodayWidgetSpec,
+    val dataSchema: String,
+    val templateHtml: String,
+    val sampleDataJson: String
 )
 
-internal val PRESETS: List<WidgetPreset> = listOf(
-    WidgetPreset(
-        name = "Daily Mail Summary",
-        subtitle = "Digest of your Gmail inbox or mail alerts with live follow-ups",
-        spec = TodayWidgetSpec(
-            title = "Mail Summary",
-            prompt = "Group recent emails and mail alerts into Action Needed, Updates, and Low Priority. Show sender, subject, key takeaway, and counts.",
-            interaction = WidgetInteraction.TALKABLE,
-            refresh = WidgetRefresh.DAILY,
-            includeNotifications = true,
-            notificationFilter = "mail",
-            includeGmail = true,
-            gmailQuery = "newer_than:1d"
-        )
-    ),
-    WidgetPreset(
-        name = "Daily Feed Digest",
-        subtitle = "Clean highlights from your subscribed RSS, Atom, or JSON feeds",
-        spec = TodayWidgetSpec(
-            title = "Feed Digest",
-            prompt = "Summarize the latest items from my feeds into crisp headlines with source tags, one-line takeaways, and tap-to-open links.",
-            interaction = WidgetInteraction.STATIC,
-            refresh = WidgetRefresh.DAILY,
-            feeds = emptyList()
-        )
-    ),
-    WidgetPreset(
-        name = "Day Momentum",
-        subtitle = "Live view of today's pacing, focus blocks, and overdue items",
-        spec = TodayWidgetSpec(
-            title = "Day Momentum",
-            prompt = "Show my progress for today: completion ring or progress bar, next timed anchor, overdue count, and a gentle suggested next step.",
-            interaction = WidgetInteraction.TALKABLE,
-            refresh = WidgetRefresh.ON_OPEN,
-            includeDaymark = true
-        )
-    ),
-    WidgetPreset(
-        name = "Custom Widget",
-        subtitle = "Start blank with your own prompt, sources, and layout",
-        spec = TodayWidgetSpec(
-            title = "",
-            prompt = "",
-            interaction = WidgetInteraction.TALKABLE,
-            refresh = WidgetRefresh.MANUAL
+internal object BuiltInWidgets {
+    const val MAIL_SUMMARY = "mail_summary"
+    const val DAY_MOMENTUM = "day_momentum"
+    const val FEED_DIGEST = "feed_digest"
+    const val ACTION_PLANNER = "action_planner"
+
+    private val MAIL_SCHEMA = """
+        {
+          "headline": "string (short summary of inbox state, e.g. '2 emails need action')",
+          "summary": "string (1 concise sentence)",
+          "counts": { "action": 0, "updates": 0, "low": 0 },
+          "actionNeeded": [
+            { "sender": "string", "subject": "string", "takeaway": "string", "time": "string", "askPrompt": "string" }
+          ],
+          "updates": [
+            { "sender": "string", "subject": "string", "takeaway": "string", "time": "string" }
+          ],
+          "lowPriority": [
+            { "sender": "string", "subject": "string", "takeaway": "string" }
+          ],
+          "actions": [
+            { "label": "string", "prompt": "string" }
+          ]
+        }
+    """.trimIndent()
+
+    private val MAIL_TEMPLATE = """
+        <style>
+          .m-wrap { display: flex; flex-direction: column; gap: 10px; }
+          .m-head { display: flex; flex-direction: column; gap: 3px; }
+          .m-title { font-size: 15px; font-weight: 650; color: var(--text); }
+          .m-sub { font-size: 13px; color: var(--muted); }
+          .m-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+          .m-pill {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 8px 10px; text-align: center;
+          }
+          .m-pill-num { font-size: 17px; font-weight: 700; color: var(--text); }
+          .m-pill-num.act { color: var(--danger); }
+          .m-pill-num.upd { color: var(--accent-ink); }
+          .m-pill-lbl { font-size: 11px; color: var(--muted); margin-top: 1px; }
+          .m-sec { display: flex; flex-direction: column; gap: 6px; }
+          .m-sec-lbl {
+            font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em;
+            text-transform: uppercase; color: var(--muted);
+          }
+          .m-sec-lbl.act { color: var(--danger); }
+          .m-card {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 9px 11px; display: flex; flex-direction: column; gap: 3px;
+          }
+          .m-card.act { border-left: 3px solid var(--danger); }
+          .m-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+          .m-sender { font-size: 12px; font-weight: 650; color: var(--accent-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .m-time { font-size: 11px; color: var(--muted); white-space: nowrap; }
+          .m-subj { font-size: 13.5px; font-weight: 600; color: var(--text); }
+          .m-take { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+          .m-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+          .m-chip {
+            border: 1px solid var(--border); background: var(--surface-raised); color: var(--text);
+            font-size: 12px; font-weight: 500; border-radius: 999px; padding: 5px 11px; cursor: pointer;
+          }
+          .m-details summary {
+            font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer;
+            padding: 4px 2px; list-style: none;
+          }
+          .m-details[open] summary { margin-bottom: 6px; }
+          .m-empty { font-size: 13px; color: var(--muted); padding: 4px 0; }
+        </style>
+        <div id="m-root" class="m-wrap"></div>
+        <script>
+          window.renderWidget = function(data) {
+            var root = document.getElementById('m-root');
+            if (!root) return;
+            root.innerHTML = '';
+            data = data || {};
+            function el(tag, cls, txt) {
+              var n = document.createElement(tag);
+              if (cls) n.className = cls;
+              if (txt !== undefined && txt !== null) n.textContent = String(txt);
+              return n;
+            }
+            var act = Array.isArray(data.actionNeeded) ? data.actionNeeded : [];
+            var upd = Array.isArray(data.updates) ? data.updates : [];
+            var low = Array.isArray(data.lowPriority) ? data.lowPriority : [];
+            var counts = data.counts || { action: act.length, updates: upd.length, low: low.length };
+
+            if (data.headline || data.summary) {
+              var h = el('div', 'm-head');
+              if (data.headline) h.appendChild(el('div', 'm-title', data.headline));
+              if (data.summary) h.appendChild(el('div', 'm-sub', data.summary));
+              root.appendChild(h);
+            }
+
+            var bar = el('div', 'm-counts');
+            [
+              { n: counts.action !== undefined ? counts.action : act.length, l: 'Action', c: 'act' },
+              { n: counts.updates !== undefined ? counts.updates : upd.length, l: 'Updates', c: 'upd' },
+              { n: counts.low !== undefined ? counts.low : low.length, l: 'Low', c: '' }
+            ].forEach(function(p) {
+              var box = el('div', 'm-pill');
+              box.appendChild(el('div', 'm-pill-num ' + p.c, p.n));
+              box.appendChild(el('div', 'm-pill-lbl', p.l));
+              bar.appendChild(box);
+            });
+            root.appendChild(bar);
+
+            function renderItem(item, isAction) {
+              var c = el('div', isAction ? 'm-card act' : 'm-card');
+              var row = el('div', 'm-row');
+              row.appendChild(el('div', 'm-sender', item.sender || 'Unknown'));
+              if (item.time) row.appendChild(el('div', 'm-time', item.time));
+              c.appendChild(row);
+              if (item.subject) c.appendChild(el('div', 'm-subj', item.subject));
+              if (item.takeaway) c.appendChild(el('div', 'm-take', item.takeaway));
+              if (window.__WIDGET_TALKABLE__ && isAction) {
+                var chips = el('div', 'm-chips');
+                var btn = el('button', 'm-chip', 'Add task');
+                btn.type = 'button';
+                btn.onclick = function() {
+                  window.askWidget(item.askPrompt || ('Create a DayMark task for the email "' + (item.subject || '') + '" from ' + (item.sender || 'sender') + '.'));
+                };
+                chips.appendChild(btn);
+                c.appendChild(chips);
+              }
+              return c;
+            }
+
+            if (act.length) {
+              var s = el('div', 'm-sec');
+              s.appendChild(el('div', 'm-sec-lbl act', 'Action needed'));
+              act.forEach(function(it) { s.appendChild(renderItem(it, true)); });
+              root.appendChild(s);
+            }
+            if (upd.length) {
+              var s2 = el('div', 'm-sec');
+              s2.appendChild(el('div', 'm-sec-lbl', 'Updates'));
+              upd.forEach(function(it) { s2.appendChild(renderItem(it, false)); });
+              root.appendChild(s2);
+            }
+            if (low.length) {
+              var det = el('details', 'm-details');
+              det.appendChild(el('summary', '', 'Low priority (' + low.length + ') ▸'));
+              var list = el('div', 'm-sec');
+              low.forEach(function(it) { list.appendChild(renderItem(it, false)); });
+              det.appendChild(list);
+              root.appendChild(det);
+            }
+            if (!act.length && !upd.length && !low.length) {
+              root.appendChild(el('div', 'm-empty', 'Inbox looks quiet right now.'));
+            }
+            var actions = Array.isArray(data.actions) ? data.actions : [];
+            if (window.__WIDGET_TALKABLE__ && actions.length) {
+              var ab = el('div', 'm-chips');
+              actions.forEach(function(a) {
+                var lbl = typeof a === 'string' ? a : (a.label || a.prompt || '');
+                var pr = typeof a === 'string' ? a : (a.prompt || a.label || '');
+                if (!lbl) return;
+                var b = el('button', 'm-chip', lbl);
+                b.type = 'button';
+                b.onclick = function() { window.askWidget(pr); };
+                ab.appendChild(b);
+              });
+              root.appendChild(ab);
+            }
+            if (window.__reportHeight) window.__reportHeight();
+          };
+        </script>
+    """.trimIndent()
+
+    private val MOMENTUM_SCHEMA = """
+        {
+          "headline": "string (short pacing headline)",
+          "summary": "string (1 calm sentence on today's rhythm)",
+          "progressPercent": 0,
+          "completedCount": 0,
+          "totalCount": 0,
+          "overdueCount": 0,
+          "habitsDone": 0,
+          "habitsTotal": 0,
+          "nextAnchor": { "title": "string", "time": "string", "duration": "string" },
+          "nextStep": "string (one gentle suggested next action)",
+          "actions": [
+            { "label": "string", "prompt": "string" }
+          ]
+        }
+    """.trimIndent()
+
+    private val MOMENTUM_TEMPLATE = """
+        <style>
+          .dm-wrap { display: flex; flex-direction: column; gap: 11px; }
+          .dm-top { display: flex; align-items: center; gap: 14px; }
+          .dm-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
+          .dm-ring svg { width: 64px; height: 64px; transform: rotate(-90deg); }
+          .dm-ring-pct {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            font-size: 14px; font-weight: 700; color: var(--text);
+          }
+          .dm-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+          .dm-title { font-size: 15px; font-weight: 650; color: var(--text); }
+          .dm-sub { font-size: 13px; color: var(--muted); line-height: 1.4; }
+          .dm-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+          .dm-stat {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 8px 10px;
+          }
+          .dm-stat-v { font-size: 15px; font-weight: 700; color: var(--accent-ink); }
+          .dm-stat-v.warn { color: var(--danger); }
+          .dm-stat-l { font-size: 11px; color: var(--muted); margin-top: 1px; }
+          .dm-card {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px;
+          }
+          .dm-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+          .dm-val { font-size: 13.5px; font-weight: 600; color: var(--text); }
+          .dm-meta { font-size: 12px; color: var(--muted); }
+          .dm-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+          .dm-chip {
+            border: 1px solid var(--border); background: var(--surface-raised); color: var(--text);
+            font-size: 12px; font-weight: 500; border-radius: 999px; padding: 5px 11px; cursor: pointer;
+          }
+        </style>
+        <div id="dm-root" class="dm-wrap"></div>
+        <script>
+          window.renderWidget = function(data) {
+            var root = document.getElementById('dm-root');
+            if (!root) return;
+            root.innerHTML = '';
+            data = data || {};
+            function el(tag, cls, txt) {
+              var n = document.createElement(tag);
+              if (cls) n.className = cls;
+              if (txt !== undefined && txt !== null) n.textContent = String(txt);
+              return n;
+            }
+            var pct = Math.max(0, Math.min(100, Number(data.progressPercent || 0)));
+            var r = 26, c = 2 * Math.PI * r;
+            var dash = (c * (1 - pct / 100)).toFixed(1);
+
+            var top = el('div', 'dm-top');
+            var ring = el('div', 'dm-ring');
+            ring.innerHTML = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="var(--surface-raised)" stroke-width="6"/><circle cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + dash + '"/></svg>';
+            ring.appendChild(el('div', 'dm-ring-pct', Math.round(pct) + '%'));
+            top.appendChild(ring);
+
+            var head = el('div', 'dm-head');
+            head.appendChild(el('div', 'dm-title', data.headline || 'Today at a glance'));
+            if (data.summary) head.appendChild(el('div', 'dm-sub', data.summary));
+            top.appendChild(head);
+            root.appendChild(top);
+
+            var stats = el('div', 'dm-stats');
+            var done = Number(data.completedCount || 0), total = Number(data.totalCount || 0);
+            var overdue = Number(data.overdueCount || 0);
+            var hDone = Number(data.habitsDone || 0), hTot = Number(data.habitsTotal || 0);
+            [
+              { v: done + '/' + total, l: 'Tasks done', cls: '' },
+              { v: String(overdue), l: 'Overdue', cls: overdue > 0 ? 'warn' : '' },
+              { v: hDone + '/' + hTot, l: 'Habits', cls: '' }
+            ].forEach(function(st) {
+              var box = el('div', 'dm-stat');
+              box.appendChild(el('div', 'dm-stat-v ' + st.cls, st.v));
+              box.appendChild(el('div', 'dm-stat-l', st.l));
+              stats.appendChild(box);
+            });
+            root.appendChild(stats);
+
+            if (data.nextAnchor && data.nextAnchor.title) {
+              var card = el('div', 'dm-card');
+              card.appendChild(el('div', 'dm-lbl', 'Next anchor'));
+              card.appendChild(el('div', 'dm-val', data.nextAnchor.title));
+              var m = [data.nextAnchor.time, data.nextAnchor.duration].filter(Boolean).join(' · ');
+              if (m) card.appendChild(el('div', 'dm-meta', m));
+              root.appendChild(card);
+            }
+
+            if (data.nextStep) {
+              var ns = el('div', 'dm-card');
+              ns.appendChild(el('div', 'dm-lbl', 'Suggested next step'));
+              ns.appendChild(el('div', 'dm-meta', data.nextStep));
+              root.appendChild(ns);
+            }
+
+            var actions = Array.isArray(data.actions) ? data.actions : [];
+            if (window.__WIDGET_TALKABLE__ && actions.length) {
+              var ab = el('div', 'dm-chips');
+              actions.forEach(function(a) {
+                var lbl = typeof a === 'string' ? a : (a.label || a.prompt || '');
+                var pr = typeof a === 'string' ? a : (a.prompt || a.label || '');
+                if (!lbl) return;
+                var b = el('button', 'dm-chip', lbl);
+                b.type = 'button';
+                b.onclick = function() { window.askWidget(pr); };
+                ab.appendChild(b);
+              });
+              root.appendChild(ab);
+            }
+            if (window.__reportHeight) window.__reportHeight();
+          };
+        </script>
+    """.trimIndent()
+
+    private val FEED_SCHEMA = """
+        {
+          "headline": "string (short digest title)",
+          "summary": "string (1 sentence overview of today's reads)",
+          "items": [
+            { "title": "string", "source": "string", "takeaway": "string", "published": "string", "url": "string" }
+          ]
+        }
+    """.trimIndent()
+
+    private val FEED_TEMPLATE = """
+        <style>
+          .f-wrap { display: flex; flex-direction: column; gap: 10px; }
+          .f-head { display: flex; flex-direction: column; gap: 3px; }
+          .f-title { font-size: 15px; font-weight: 650; color: var(--text); }
+          .f-sub { font-size: 13px; color: var(--muted); }
+          .f-list { display: flex; flex-direction: column; gap: 7px; }
+          .f-card {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px;
+          }
+          .f-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+          .f-badge {
+            font-size: 10.5px; font-weight: 650; padding: 2px 7px; border-radius: 999px;
+            background: var(--accent-soft); color: var(--accent-ink); white-space: nowrap;
+          }
+          .f-time { font-size: 11px; color: var(--muted); white-space: nowrap; }
+          .f-link { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+          .f-take { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+          .f-empty { font-size: 13px; color: var(--muted); padding: 4px 0; }
+        </style>
+        <div id="f-root" class="f-wrap"></div>
+        <script>
+          window.renderWidget = function(data) {
+            var root = document.getElementById('f-root');
+            if (!root) return;
+            root.innerHTML = '';
+            data = data || {};
+            function el(tag, cls, txt) {
+              var n = document.createElement(tag);
+              if (cls) n.className = cls;
+              if (txt !== undefined && txt !== null) n.textContent = String(txt);
+              return n;
+            }
+            if (data.headline || data.summary) {
+              var h = el('div', 'f-head');
+              if (data.headline) h.appendChild(el('div', 'f-title', data.headline));
+              if (data.summary) h.appendChild(el('div', 'f-sub', data.summary));
+              root.appendChild(h);
+            }
+            var items = Array.isArray(data.items) ? data.items : [];
+            if (!items.length) {
+              root.appendChild(el('div', 'f-empty', 'Add RSS, Atom, or JSON feeds in widget settings to populate this digest.'));
+            } else {
+              var list = el('div', 'f-list');
+              items.forEach(function(it) {
+                var card = el('div', 'f-card');
+                var top = el('div', 'f-top');
+                if (it.source) top.appendChild(el('span', 'f-badge', it.source));
+                if (it.published) top.appendChild(el('span', 'f-time', it.published));
+                if (top.childElementCount) card.appendChild(top);
+                if (it.url) {
+                  var a = el('a', 'f-link', it.title || it.url);
+                  a.href = it.url;
+                  card.appendChild(a);
+                } else {
+                  card.appendChild(el('div', 'f-link', it.title || 'Untitled'));
+                }
+                if (it.takeaway) card.appendChild(el('div', 'f-take', it.takeaway));
+                list.appendChild(card);
+              });
+              root.appendChild(list);
+            }
+            if (window.__reportHeight) window.__reportHeight();
+          };
+        </script>
+    """.trimIndent()
+
+    private val ACTION_PLANNER_SCHEMA = """
+        {
+          "headline": "string (short focus headline)",
+          "summary": "string (1 sentence synthesis across sources)",
+          "priorities": [
+            { "title": "string", "tag": "string", "reason": "string", "askPrompt": "string" }
+          ],
+          "quickWins": ["string"],
+          "headsUp": "string (optional conflict, deadline, or waiting reply)",
+          "actions": [
+            { "label": "string", "prompt": "string" }
+          ]
+        }
+    """.trimIndent()
+
+    private val ACTION_PLANNER_TEMPLATE = """
+        <style>
+          .ap-wrap { display: flex; flex-direction: column; gap: 10px; }
+          .ap-title { font-size: 15px; font-weight: 650; color: var(--text); }
+          .ap-sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+          .ap-sec { display: flex; flex-direction: column; gap: 6px; }
+          .ap-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+          .ap-item {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px;
+          }
+          .ap-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+          .ap-num {
+            width: 20px; height: 20px; border-radius: 999px; background: var(--accent-soft);
+            color: var(--accent-ink); font-size: 11px; font-weight: 700;
+            display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+          }
+          .ap-it-title { font-size: 13.5px; font-weight: 600; color: var(--text); flex: 1; }
+          .ap-tag {
+            font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+            background: var(--surface-raised); color: var(--muted); white-space: nowrap;
+          }
+          .ap-reason { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+          .ap-win {
+            font-size: 13px; color: var(--text); padding: 6px 10px;
+            background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+          }
+          .ap-note {
+            font-size: 12.5px; color: var(--amber); background: var(--surface);
+            border: 1px solid var(--border); border-radius: 12px; padding: 8px 11px;
+          }
+          .ap-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+          .ap-chip {
+            border: 1px solid var(--border); background: var(--surface-raised); color: var(--text);
+            font-size: 12px; font-weight: 500; border-radius: 999px; padding: 5px 11px; cursor: pointer;
+          }
+        </style>
+        <div id="ap-root" class="ap-wrap"></div>
+        <script>
+          window.renderWidget = function(data) {
+            var root = document.getElementById('ap-root');
+            if (!root) return;
+            root.innerHTML = '';
+            data = data || {};
+            function el(tag, cls, txt) {
+              var n = document.createElement(tag);
+              if (cls) n.className = cls;
+              if (txt !== undefined && txt !== null) n.textContent = String(txt);
+              return n;
+            }
+            if (data.headline || data.summary) {
+              var h = el('div', '');
+              if (data.headline) h.appendChild(el('div', 'ap-title', data.headline));
+              if (data.summary) h.appendChild(el('div', 'ap-sub', data.summary));
+              root.appendChild(h);
+            }
+            var prios = Array.isArray(data.priorities) ? data.priorities : [];
+            if (prios.length) {
+              var s = el('div', 'ap-sec');
+              s.appendChild(el('div', 'ap-lbl', 'Top priorities'));
+              prios.forEach(function(p, idx) {
+                var box = el('div', 'ap-item');
+                var row = el('div', 'ap-row');
+                row.appendChild(el('span', 'ap-num', idx + 1));
+                row.appendChild(el('div', 'ap-it-title', p.title || 'Action'));
+                if (p.tag) row.appendChild(el('span', 'ap-tag', p.tag));
+                box.appendChild(row);
+                if (p.reason) box.appendChild(el('div', 'ap-reason', p.reason));
+                if (window.__WIDGET_TALKABLE__ && p.askPrompt) {
+                  var ch = el('div', 'ap-chips');
+                  var b = el('button', 'ap-chip', 'Take action');
+                  b.type = 'button';
+                  b.onclick = function() { window.askWidget(p.askPrompt); };
+                  ch.appendChild(b);
+                  box.appendChild(ch);
+                }
+                s.appendChild(box);
+              });
+              root.appendChild(s);
+            }
+            var wins = Array.isArray(data.quickWins) ? data.quickWins : [];
+            if (wins.length) {
+              var ws = el('div', 'ap-sec');
+              ws.appendChild(el('div', 'ap-lbl', 'Quick wins'));
+              wins.forEach(function(w) { ws.appendChild(el('div', 'ap-win', '• ' + w)); });
+              root.appendChild(ws);
+            }
+            if (data.headsUp) {
+              root.appendChild(el('div', 'ap-note', 'Heads-up: ' + data.headsUp));
+            }
+            var actions = Array.isArray(data.actions) ? data.actions : [];
+            if (window.__WIDGET_TALKABLE__ && actions.length) {
+              var ab = el('div', 'ap-chips');
+              actions.forEach(function(a) {
+                var lbl = typeof a === 'string' ? a : (a.label || a.prompt || '');
+                var pr = typeof a === 'string' ? a : (a.prompt || a.label || '');
+                if (!lbl) return;
+                var b = el('button', 'ap-chip', lbl);
+                b.type = 'button';
+                b.onclick = function() { window.askWidget(pr); };
+                ab.appendChild(b);
+              });
+              root.appendChild(ab);
+            }
+            if (window.__reportHeight) window.__reportHeight();
+          };
+        </script>
+    """.trimIndent()
+
+    val ALL: List<BuiltInWidget> = listOf(
+        BuiltInWidget(
+            id = MAIL_SUMMARY,
+            name = "Daily Mail Summary",
+            subtitle = "Groups Gmail & mail alerts into Action Needed, Updates, and Low Priority",
+            defaultSpec = TodayWidgetSpec(
+                templateId = MAIL_SUMMARY,
+                title = "Mail Summary",
+                prompt = "Group recent emails and mail alerts into Action Needed, Updates, and Low Priority with sender, subject, and concise takeaway.",
+                interaction = WidgetInteraction.TALKABLE,
+                refresh = WidgetRefresh.DAILY,
+                includeNotifications = true,
+                notificationFilter = "mail",
+                includeGmail = true,
+                gmailQuery = "newer_than:1d",
+                dataSchema = MAIL_SCHEMA
+            ),
+            dataSchema = MAIL_SCHEMA,
+            templateHtml = MAIL_TEMPLATE,
+            sampleDataJson = """{"headline":"Ready for your mail","summary":"Connect Gmail or notification access, then tap refresh to triage recent emails.","counts":{"action":0,"updates":0,"low":0},"actionNeeded":[],"updates":[],"lowPriority":[],"actions":[{"label":"Check unread mail","prompt":"Search my unread emails and tell me what needs action."}]}"""
+        ),
+        BuiltInWidget(
+            id = DAY_MOMENTUM,
+            name = "Day Momentum",
+            subtitle = "Live progress ring, next timed anchor, overdue count, and suggested next step",
+            defaultSpec = TodayWidgetSpec(
+                templateId = DAY_MOMENTUM,
+                title = "Day Momentum",
+                prompt = "Summarize today's progress, completion percentage, overdue count, habits done, next timed anchor, and one calm next step.",
+                interaction = WidgetInteraction.TALKABLE,
+                refresh = WidgetRefresh.ON_OPEN,
+                includeDaymark = true,
+                dataSchema = MOMENTUM_SCHEMA
+            ),
+            dataSchema = MOMENTUM_SCHEMA,
+            templateHtml = MOMENTUM_TEMPLATE,
+            sampleDataJson = """{"headline":"Today at a glance","summary":"Tap refresh to calculate your live progress and next anchor.","progressPercent":0,"completedCount":0,"totalCount":0,"overdueCount":0,"habitsDone":0,"habitsTotal":0,"nextStep":"Refresh to see a suggested next step.","actions":[{"label":"Reschedule overdue","prompt":"Review my overdue tasks and help me reschedule them."}]}"""
+        ),
+        BuiltInWidget(
+            id = FEED_DIGEST,
+            name = "Daily Feed Digest",
+            subtitle = "Crisp headlines, source tags, and one-line takeaways from your RSS, Atom, or JSON feeds",
+            defaultSpec = TodayWidgetSpec(
+                templateId = FEED_DIGEST,
+                title = "Feed Digest",
+                prompt = "Summarize the latest items from my subscribed feeds into crisp headlines with source tags, one-line takeaways, and links.",
+                interaction = WidgetInteraction.STATIC,
+                refresh = WidgetRefresh.DAILY,
+                feeds = emptyList(),
+                dataSchema = FEED_SCHEMA
+            ),
+            dataSchema = FEED_SCHEMA,
+            templateHtml = FEED_TEMPLATE,
+            sampleDataJson = """{"headline":"Feed Digest","summary":"Add one or more RSS, Atom, or JSON feeds, then refresh.","items":[]}"""
+        ),
+        BuiltInWidget(
+            id = ACTION_PLANNER,
+            name = "Smart Action Plan",
+            subtitle = "Prioritizes tasks, emails, and MCP tools into top actions you can add straight to DayMark",
+            defaultSpec = TodayWidgetSpec(
+                templateId = ACTION_PLANNER,
+                title = "Action Plan",
+                prompt = "Synthesize my agenda, inbox, and connected tools into 2-4 top priorities, quick wins, and any deadline heads-up.",
+                interaction = WidgetInteraction.TALKABLE,
+                refresh = WidgetRefresh.DAILY,
+                includeDaymark = true,
+                includeGmail = true,
+                gmailQuery = "newer_than:1d",
+                dataSchema = ACTION_PLANNER_SCHEMA
+            ),
+            dataSchema = ACTION_PLANNER_SCHEMA,
+            templateHtml = ACTION_PLANNER_TEMPLATE,
+            sampleDataJson = """{"headline":"Action Plan","summary":"Tap refresh to pull your top priorities across DayMark and connected sources.","priorities":[],"quickWins":[],"actions":[{"label":"Create top tasks","prompt":"Review my day and suggest or create tasks for anything missing."}]}"""
         )
     )
-)
+
+    fun byId(id: String?): BuiltInWidget? = ALL.firstOrNull { it.id == id }
+}
 
 /**
  * File-backed storage for Today AI widgets under `filesDir/today-widgets/<id>/`.
@@ -274,13 +813,18 @@ internal object TodayWidgetStore {
         readOptional(File(widgetDir(context, id), DATA_FILE))
     }
 
+    private fun resolveTemplateLocked(dir: File, spec: TodayWidgetSpec?): String =
+        BuiltInWidgets.byId(spec?.templateId)?.templateHtml
+            ?: readOptional(File(dir, TEMPLATE_FILE))
+            ?: TodayWidgetSkill.FALLBACK_TEMPLATE
+
     /** Persists [dataJson], rebuilds `preview.html` for the active theme, and bumps [version]. */
     fun saveDataAndPreview(context: Context, id: String, dataJson: String, light: Boolean, accent: Accent) {
         synchronized(lock) {
             val dir = widgetDir(context, id).apply { mkdirs() }
             writeAtomic(File(dir, DATA_FILE), dataJson)
-            val template = readOptional(File(dir, TEMPLATE_FILE)) ?: TodayWidgetSkill.FALLBACK_TEMPLATE
             val spec = readOptional(File(dir, META_FILE))?.let(::decodeSpec)
+            val template = resolveTemplateLocked(dir, spec)
             val talkable = spec?.interaction == WidgetInteraction.TALKABLE
             val preview = TodayWidgetSkill.buildPreviewHtml(
                 templateHtml = template,
@@ -291,19 +835,22 @@ internal object TodayWidgetStore {
             writeAtomic(File(dir, PREVIEW_FILE), preview)
         }
         bumpVersion()
+        runCatching { AiHomeWidgetProvider.refresh(context) }
     }
 
     fun readPreviewHtml(context: Context, id: String): String? = synchronized(lock) {
         readOptional(File(widgetDir(context, id), PREVIEW_FILE))
     }
 
-    /** Rebuilds `preview.html` from saved `template.html` and `data.json`, or returns null if not yet built. */
+    /** Rebuilds `preview.html` from built-in or saved template and `data.json`, or returns null if no data yet. */
     fun rebuildPreview(context: Context, id: String, light: Boolean, accent: Accent): String? {
         val html = synchronized(lock) {
             val dir = widgetDir(context, id)
-            val data = readOptional(File(dir, DATA_FILE)) ?: return@synchronized null
-            val template = readOptional(File(dir, TEMPLATE_FILE)) ?: TodayWidgetSkill.FALLBACK_TEMPLATE
             val spec = readOptional(File(dir, META_FILE))?.let(::decodeSpec)
+            val data = readOptional(File(dir, DATA_FILE))
+                ?: BuiltInWidgets.byId(spec?.templateId)?.sampleDataJson
+                ?: return@synchronized null
+            val template = resolveTemplateLocked(dir, spec)
             val talkable = spec?.interaction == WidgetInteraction.TALKABLE
             val preview = TodayWidgetSkill.buildPreviewHtml(
                 templateHtml = template,
@@ -406,6 +953,7 @@ internal object TodayWidgetStore {
         }
         return JSONObject()
             .put("id", spec.id)
+            .put("templateId", spec.templateId)
             .put("title", spec.title)
             .put("prompt", spec.prompt)
             .put("interaction", spec.interaction.name)
@@ -473,6 +1021,7 @@ internal object TodayWidgetStore {
         val err = if (obj.isNull("lastError")) null else obj.optString("lastError", "").ifBlank { null }
         TodayWidgetSpec(
             id = obj.getString("id"),
+            templateId = obj.optString("templateId", ""),
             title = obj.optString("title", "Widget"),
             prompt = obj.optString("prompt", ""),
             interaction = interaction,
@@ -773,11 +1322,13 @@ internal object TodayWidgetSkill {
                 window.__reportHeight = function() {
                   if (window.__heightRaf) cancelAnimationFrame(window.__heightRaf);
                   window.__heightRaf = requestAnimationFrame(function() {
-                    var bodyH = document.body ? document.body.scrollHeight : 0;
-                    var docH = document.documentElement ? document.documentElement.scrollHeight : 0;
-                    var h = Math.max(bodyH, docH);
+                    var stage = document.getElementById('dw-stage');
+                    var h = stage ? Math.ceil(stage.getBoundingClientRect().height) : 0;
+                    if (!h && document.body) {
+                      h = Math.ceil(document.body.getBoundingClientRect().height);
+                    }
                     if (h > 0 && window.DaymarkWidget && typeof window.DaymarkWidget.onHeight === 'function') {
-                      window.DaymarkWidget.onHeight(Math.ceil(h));
+                      window.DaymarkWidget.onHeight(h);
                     }
                   });
                 };
@@ -789,7 +1340,7 @@ internal object TodayWidgetSkill {
               </script>
             </head>
             <body>
-              $bodySnippet
+              <div id="dw-stage" style="display:flow-root;">$bodySnippet</div>
               <script>
                 (function() {
                   function boot() {
@@ -797,20 +1348,22 @@ internal object TodayWidgetSkill {
                       if (typeof window.renderWidget === 'function') {
                         window.renderWidget(window.__WIDGET_DATA__);
                       } else {
-                        document.body.innerHTML = '<div style="color:var(--muted);font-size:13px;">Widget renderer missing. Tap refresh to rebuild.</div>';
+                        var st = document.getElementById('dw-stage') || document.body;
+                        st.innerHTML = '<div style="color:var(--muted);font-size:13px;">Widget renderer missing. Tap refresh to update.</div>';
                       }
                     } catch (err) {
                       var msg = (err && err.message) ? err.message : 'Could not render widget.';
                       var box = document.createElement('div');
                       box.style.cssText = 'color:var(--danger);font-size:12px;padding:6px 0;';
                       box.textContent = 'Render error: ' + msg;
-                      document.body.appendChild(box);
+                      (document.getElementById('dw-stage') || document.body).appendChild(box);
                     }
-                    if (window.ResizeObserver && document.body) {
-                      new ResizeObserver(function() { window.__reportHeight(); }).observe(document.body);
+                    var stage = document.getElementById('dw-stage');
+                    if (window.ResizeObserver && stage) {
+                      new ResizeObserver(function() { window.__reportHeight(); }).observe(stage);
                     }
-                    if (window.MutationObserver && document.body) {
-                      new MutationObserver(function() { window.__reportHeight(); }).observe(document.body, {
+                    if (window.MutationObserver && stage) {
+                      new MutationObserver(function() { window.__reportHeight(); }).observe(stage, {
                         childList: true, subtree: true, attributes: true, characterData: true
                       });
                     }
@@ -838,56 +1391,26 @@ internal object TodayWidgetSkill {
         return listOf(styleBlocks, bodyInner).filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    /** System prompt teaching the model Daymark's mobile widget UI artifact skill. */
-    fun templateSystemPrompt(spec: TodayWidgetSpec): String {
-        val interactiveRule = if (spec.interaction == WidgetInteraction.TALKABLE) {
-            "- This widget is TALKABLE. Include compact interactive prompt chips or item action buttons where genuinely helpful, calling `window.askWidget('clear question or action')` on click."
-        } else {
-            "- This widget is STATIC. Do not render chat buttons or call `window.askWidget`."
+    /** Fast data-only refresh prompt populating a built-in widget's JSON schema. */
+    fun dataUpdateSystemPrompt(spec: TodayWidgetSpec): String {
+        val builtIn = BuiltInWidgets.byId(spec.templateId)
+        val schema = builtIn?.dataSchema ?: spec.dataSchema.ifBlank {
+            "A JSON object with headline, summary, optional stats array [{label, value}], and sections/items arrays matching the widget goal."
         }
+        val goal = spec.prompt.ifBlank { builtIn?.defaultSpec?.prompt.orEmpty() }
         return """
-            You design and build bespoke, calm, mobile-first HTML/CSS/JS widgets embedded inside Daymark's Today screen.
+            You refresh the JSON data for a built-in Daymark Today widget titled "${spec.title}".
+            Widget focus: $goal
 
-            Widget title: ${spec.title}
-            Widget goal: ${spec.prompt}
+            Expected JSON schema:
+            $schema
 
-            Design & runtime rules:
-            - Output an embeddable HTML snippet (CSS `<style>`, root `<div id="app"></div>`, and `<script>`) — NOT a full `<html>/<body>` wrapper.
-            - Use ONLY the provided Daymark CSS variables so light and dark themes switch seamlessly:
-              `--bg` (transparent), `--surface`, `--surface-raised`, `--border`, `--text`, `--muted`, `--accent`, `--accent-ink`, `--accent-soft`, `--on-accent`, `--amber`, `--danger`.
-            - Keep `background: transparent` on the root container; the widget already sits inside a rounded Daymark card.
-            - No external CDNs, no external fonts, no `<script src=...>`, no `fetch` or `XMLHttpRequest`, no `localStorage`, no `alert()`.
-            - Mobile-first layout: zero horizontal overflow, clean spacing (`8px`-`12px` gaps), rounded `12px`-`14px` inner subcards, crisp badges, stat pills, progress bars, inline SVGs, or `<details>/<summary>` accordions when helpful.
-            - Define `window.renderWidget = function(data) { ... }` that idempotently clears and renders `#app` from `data`, safely escaping or using `textContent` (never trust raw source HTML). Call `if (window.__reportHeight) window.__reportHeight();` after rendering and on any interactive toggle.
-            $interactiveRule
-            - Ground `<data>` strictly in the provided source context. Never invent emails, notifications, tasks, events, or feed articles. If data is empty or sparse, show a calm empty state.
-
-            Return EXACTLY these three tagged blocks in order and nothing else outside them:
-            <schema>
-            Concise JSON schema description of the `data` object expected by `window.renderWidget(data)`.
-            </schema>
-            <template>
-            Self-contained `<style>...</style><div id="app"></div><script>...</script>` snippet.
-            </template>
-            <data>
-            Valid JSON object matching `<schema>` populated strictly from the provided context.
-            </data>
+            Rules:
+            - Strictly ground every field in the provided source context. NEVER invent emails, notifications, tasks, events, numbers, or links.
+            - If a source has no items or is empty, reflect that honestly in the JSON (empty arrays and a calm summary).
+            - Reply with ONLY a valid JSON object matching the schema (no markdown explanation, no HTML).
         """.trimIndent()
     }
-
-    /** Fast data-only refresh prompt preserving the existing widget template & schema. */
-    fun dataUpdateSystemPrompt(spec: TodayWidgetSpec): String = """
-        You refresh the JSON data for an existing Daymark Today widget titled "${spec.title}".
-        Widget goal: ${spec.prompt}
-
-        Expected JSON schema:
-        ${spec.dataSchema.ifBlank { "A JSON object with headline, summary, optional stats array [{label, value}], and sections/items arrays matching the widget goal." }}
-
-        Rules:
-        - Strictly ground every field in the provided source context. NEVER invent emails, notifications, tasks, events, numbers, or links.
-        - If a source has no items or is empty, reflect that honestly in the JSON (empty arrays and a calm summary).
-        - Reply with ONLY a valid JSON object matching the schema (no markdown explanation, no HTML).
-    """.trimIndent()
 
     /** System prompt for conversational follow-ups on a talkable widget. */
     fun chatSystemPrompt(
@@ -1152,18 +1675,6 @@ internal object TodayWidgetSkill {
         return (fenced?.groupValues?.get(1) ?: trimmed).trim()
     }
 
-    /** Parses `<schema>`, `<template>`, and `<data>` from a template build reply. */
-    internal fun parseTemplateBuild(reply: String): Triple<String?, String?, String?> {
-        val schema = extractTag(reply, "schema")?.takeIf { it.isNotBlank() }
-        val template = extractTag(reply, "template")
-            ?.let(::stripCodeFences)
-            ?.takeIf { it.isNotBlank() }
-        val dataRaw = extractTag(reply, "data")
-        val fallbackText = Regex("(?is)<(schema|template)\\b[^>]*>.*?</\\1>").replace(reply, "")
-        val data = dataRaw?.let(::extractJsonObject) ?: extractJsonObject(fallbackText)
-        return Triple(schema, template, data)
-    }
-
     /**
      * Splits a talkable widget chat reply into `(cleanVisibleReply, updatedDataJsonOrNull)` by extracting
      * and stripping any trailing or inline `<widget_data>{...}</widget_data>` block.
@@ -1178,112 +1689,11 @@ internal object TodayWidgetSkill {
 }
 
 /**
- * Executes AI build, refresh, and redesign workflows for Today AI widgets and persists results
- * via [TodayWidgetStore].
+ * Executes AI data refreshes for built-in Today widgets and persists results via [TodayWidgetStore].
  */
 internal object TodayWidgetRunner {
 
-    /** Builds (or rebuilds) a widget's schema, HTML template, and initial data JSON from [sourceText]. */
-    suspend fun buildWidget(
-        context: Context,
-        spec: TodayWidgetSpec,
-        sourceText: String,
-        light: Boolean,
-        accent: Accent,
-        onStatus: (AiStatus) -> Unit = {},
-        onProgress: (String) -> Unit = {}
-    ): TodayWidgetSpec {
-        onProgress("Designing widget…")
-        val userTurn = buildString {
-            appendLine("Build the widget \"${spec.title}\".")
-            if (spec.prompt.isNotBlank()) appendLine("Goal: ${spec.prompt}")
-            appendLine("\nSource context:")
-            appendLine(sourceText.ifBlank { "(No external source context provided.)" })
-        }
-        return try {
-            var stage = 0
-            val streamBuf = StringBuilder()
-            val reply = Ai.stream(
-                context = context,
-                system = TodayWidgetSkill.templateSystemPrompt(spec),
-                turns = listOf(AiTurn(true, userTurn)),
-                maxTokens = 4000,
-                effort = AiEffort.MEDIUM,
-                onStatus = onStatus
-            ) { chunk ->
-                val text = synchronized(streamBuf) {
-                    streamBuf.append(chunk)
-                    streamBuf.toString()
-                }
-                if (stage < 1 && text.contains("<template", ignoreCase = true)) {
-                    stage = 1
-                    onProgress("Writing layout…")
-                }
-                if (stage < 2 && text.contains("<data", ignoreCase = true)) {
-                    stage = 2
-                    onProgress("Populating data…")
-                }
-            }
-            val (parsedSchema, parsedTemplate, parsedData) = TodayWidgetSkill.parseTemplateBuild(reply)
-            val schema = parsedSchema ?: spec.dataSchema
-            var dataJson = parsedData
-            if (dataJson == null) {
-                onProgress("Formatting data…")
-                val specForFollowUp = if (schema != spec.dataSchema) spec.copy(dataSchema = schema) else spec
-                val followUpReply = try {
-                    Ai.stream(
-                        context = context,
-                        system = TodayWidgetSkill.dataUpdateSystemPrompt(specForFollowUp),
-                        turns = listOf(
-                            AiTurn(
-                                true,
-                                "Source context:\n${sourceText.ifBlank { "(No external source context provided.)" }}\n\nReturn ONLY a valid JSON object matching the widget goal."
-                            )
-                        ),
-                        maxTokens = 1200,
-                        effort = AiEffort.LOW,
-                        onStatus = onStatus
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
-                dataJson = followUpReply?.let(TodayWidgetSkill::extractJsonObject)
-            }
-            if (dataJson == null) {
-                val summary = reply.trim().take(240).ifBlank {
-                    "Widget ready. Tap refresh or chat to update."
-                }
-                dataJson = JSONObject()
-                    .put("headline", spec.title)
-                    .put("summary", summary)
-                    .put("items", JSONArray())
-                    .toString()
-            }
-            val templateHtml = parsedTemplate?.takeIf { it.contains("renderWidget") }
-                ?: TodayWidgetSkill.FALLBACK_TEMPLATE
-
-            val updated = spec.copy(
-                dataSchema = schema,
-                lastUpdatedAt = System.currentTimeMillis(),
-                lastUpdatedDay = LocalDate.now().toEpochDay(),
-                lastError = null
-            )
-            TodayWidgetStore.upsert(context, updated)
-            TodayWidgetStore.saveTemplate(context, updated.id, templateHtml, schema)
-            TodayWidgetStore.saveDataAndPreview(context, updated.id, dataJson, light, accent)
-            updated
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            val failed = spec.copy(lastError = t.message ?: "Couldn't build widget.")
-            TodayWidgetStore.upsert(context, failed)
-            failed
-        }
-    }
-
-    /** Refreshes a widget's JSON data against [sourceText], building the template first if missing. */
+    /** Refreshes a widget's JSON data against [sourceText] using its built-in template and schema. */
     suspend fun refreshWidgetData(
         context: Context,
         spec: TodayWidgetSpec,
@@ -1292,18 +1702,21 @@ internal object TodayWidgetRunner {
         accent: Accent,
         onStatus: (AiStatus) -> Unit = {}
     ): TodayWidgetSpec {
-        if (TodayWidgetStore.readTemplate(context, spec.id) == null) {
-            return buildWidget(context, spec, sourceText, light, accent, onStatus = onStatus)
+        val builtIn = BuiltInWidgets.byId(spec.templateId)
+        val effectiveSpec = if (builtIn != null && spec.dataSchema != builtIn.dataSchema) {
+            spec.copy(dataSchema = builtIn.dataSchema)
+        } else {
+            spec
         }
         val userTurn = buildString {
-            appendLine("Refresh the widget data for \"${spec.title}\".")
+            appendLine("Refresh the widget data for \"${effectiveSpec.title}\".")
             appendLine("Source context:")
             appendLine(sourceText.ifBlank { "(No external source context provided.)" })
         }
         return try {
             val reply = Ai.stream(
                 context = context,
-                system = TodayWidgetSkill.dataUpdateSystemPrompt(spec),
+                system = TodayWidgetSkill.dataUpdateSystemPrompt(effectiveSpec),
                 turns = listOf(AiTurn(true, userTurn)),
                 maxTokens = 2000,
                 effort = AiEffort.LOW,
@@ -1311,79 +1724,21 @@ internal object TodayWidgetRunner {
             )
             val dataJson = TodayWidgetSkill.extractJsonObject(reply)
                 ?: throw AiException("Couldn't parse updated widget data.")
-            val updated = spec.copy(
+            val updated = effectiveSpec.copy(
                 lastUpdatedAt = System.currentTimeMillis(),
                 lastUpdatedDay = LocalDate.now().toEpochDay(),
                 lastError = null
             )
             TodayWidgetStore.upsert(context, updated)
+            if (builtIn != null) {
+                TodayWidgetStore.saveTemplate(context, updated.id, builtIn.templateHtml, builtIn.dataSchema)
+            }
             TodayWidgetStore.saveDataAndPreview(context, updated.id, dataJson, light, accent)
             updated
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            val failed = spec.copy(lastError = t.message ?: "Couldn't refresh widget.")
-            TodayWidgetStore.upsert(context, failed)
-            failed
-        }
-    }
-
-    /** Redesigns a widget's HTML template following [instruction] while keeping its data grounded in [sourceText]. */
-    suspend fun redesignTemplate(
-        context: Context,
-        spec: TodayWidgetSpec,
-        instruction: String,
-        sourceText: String,
-        light: Boolean,
-        accent: Accent,
-        onStatus: (AiStatus) -> Unit = {}
-    ): TodayWidgetSpec {
-        val currentTemplate = TodayWidgetStore.readTemplate(context, spec.id)
-        val currentData = TodayWidgetStore.readData(context, spec.id)
-        val userTurn = buildString {
-            appendLine("Redesign the widget \"${spec.title}\" according to this request:")
-            appendLine(instruction.trim())
-            if (!currentTemplate.isNullOrBlank()) {
-                appendLine("\nCurrent template:")
-                appendLine(currentTemplate)
-            }
-            if (!currentData.isNullOrBlank()) {
-                appendLine("\nCurrent data:")
-                appendLine(currentData)
-            }
-            appendLine("\nLatest source context:")
-            appendLine(sourceText.ifBlank { "(No external source context provided.)" })
-        }
-        return try {
-            val reply = Ai.stream(
-                context = context,
-                system = TodayWidgetSkill.templateSystemPrompt(spec),
-                turns = listOf(AiTurn(true, userTurn)),
-                maxTokens = 4000,
-                effort = AiEffort.MEDIUM,
-                onStatus = onStatus
-            )
-            val (parsedSchema, parsedTemplate, parsedData) = TodayWidgetSkill.parseTemplateBuild(reply)
-            val templateHtml = parsedTemplate?.takeIf { it.contains("renderWidget") }
-                ?: throw AiException("Couldn't generate redesigned layout.")
-            val dataJson = parsedData ?: currentData
-                ?: throw AiException("Redesigned reply didn't include widget data.")
-            val schema = parsedSchema ?: spec.dataSchema
-
-            val updated = spec.copy(
-                dataSchema = schema,
-                lastUpdatedAt = System.currentTimeMillis(),
-                lastUpdatedDay = LocalDate.now().toEpochDay(),
-                lastError = null
-            )
-            TodayWidgetStore.upsert(context, updated)
-            TodayWidgetStore.saveTemplate(context, updated.id, templateHtml, schema)
-            TodayWidgetStore.saveDataAndPreview(context, updated.id, dataJson, light, accent)
-            updated
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            val failed = spec.copy(lastError = t.message ?: "Couldn't redesign widget.")
+            val failed = effectiveSpec.copy(lastError = t.message ?: "Couldn't refresh widget.")
             TodayWidgetStore.upsert(context, failed)
             failed
         }

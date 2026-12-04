@@ -132,6 +132,7 @@ internal fun NotebookSheet(
     val order = ordered.map { it.id }
     SideEffect { if (drag.folderOrders[notebook.id] != order) drag.folderOrders[notebook.id] = order }
 
+    val isSaved = folderColumn.pageId == DEFAULT_SAVED_PAGE_ID
     val listState = rememberLazyListState()
     val header = rememberSavedBitmap(notebook.imagePath)
 
@@ -168,7 +169,7 @@ internal fun NotebookSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "${ordered.size} note${if (ordered.size == 1) "" else "s"}",
+                            "${ordered.size} ${if (isSaved) "save" else "note"}${if (ordered.size == 1) "" else "s"}",
                             color = TodoMuted,
                             fontSize = 12.sp
                         )
@@ -192,7 +193,7 @@ internal fun NotebookSheet(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Ungroup notes") },
+                                text = { Text(if (isSaved) "Ungroup saves" else "Ungroup notes") },
                                 onClick = { menuOpen = false; onUngroupNotebook(notebook); onDismiss() }
                             )
                             DropdownMenuItem(
@@ -233,7 +234,7 @@ internal fun NotebookSheet(
                             ) {
                                 Glyph(ZenIcon.Book, TodoMuted.copy(alpha = .7f), 40.dp)
                                 Spacer(Modifier.height(10.dp))
-                                Text("No notes in this notebook", color = TodoMuted, fontSize = 15.sp)
+                                Text(if (isSaved) "No saves in this notebook" else "No notes in this notebook", color = TodoMuted, fontSize = 15.sp)
                             }
                         }
                     } else {

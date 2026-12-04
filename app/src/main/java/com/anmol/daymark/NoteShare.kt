@@ -117,6 +117,18 @@ internal object NoteShare {
         if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
     }
 
+    fun shareText(context: Context, text: String, title: String = "") {
+        if (text.isBlank()) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            val cleanTitle = title.trim()
+            if (cleanTitle.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
+        }
+        val chooserTitle = title.trim().ifBlank { "Share" }
+        runCatching { context.startActivity(Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
     private fun freshDir(context: Context) = File(context.cacheDir, DIR).apply { deleteRecursively(); mkdirs() }
 
     private fun safeName(name: String, fallback: String) =

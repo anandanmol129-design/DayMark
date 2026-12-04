@@ -146,6 +146,7 @@ internal fun Modifier.allowKeyboardOnTap(
 /** Callbacks provided by the currently focused note editor field for the custom selection toolbar. */
 internal class NoteSelectionActions {
     var hasSelection by mutableStateOf<() -> Boolean>({ false })
+    var onShare by mutableStateOf<(() -> Unit)?>(null)
     var onRemove by mutableStateOf<(() -> Unit)?>(null)
     var onBold by mutableStateOf<(() -> Unit)?>(null)
     var onItalic by mutableStateOf<(() -> Unit)?>(null)
@@ -265,12 +266,13 @@ private fun NoteSelectionContextMenuPopup(
     ).mapNotNull { (key, label) -> items.firstOrNull { it.key == key }?.let { label to it } }
 
     val hasSel = actions.hasSelection()
+    val showShare = hasSel && actions.onShare != null
     val showRemove = hasSel && actions.onRemove != null
     val hasFormatting = hasSel && listOf(
         actions.onHighlight, actions.onHeading, actions.onBold,
         actions.onItalic, actions.onStrike, actions.onBullet, actions.onQuote
     ).any { it != null }
-    if (standard.isEmpty() && !showRemove && !hasFormatting) return
+    if (standard.isEmpty() && !showShare && !showRemove && !hasFormatting) return
 
     var headingsExpanded by remember(session) { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -323,6 +325,12 @@ private fun NoteSelectionContextMenuPopup(
             ) {
                 standard.forEach { (label, item) ->
                     MenuChip(label = label) { item.onClick(session) }
+                }
+                if (showShare) {
+                    MenuChip(label = "Share") {
+                        actions.onShare?.invoke()
+                        session.close()
+                    }
                 }
                 if (showRemove) {
                     MenuChip(

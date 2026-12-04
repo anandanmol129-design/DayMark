@@ -93,6 +93,26 @@ internal object NoteRuns {
             out[run.first + b] = lines[b].copy(kind = BlockKind.PARAGRAPH, prefix = "")
             return Result(out, BlockFocus(lines[b].id, 0), exact = false)
         }
+        // Backspace right after a hidden closing `==` deletes the last character inside the highlight (or unwraps 1-char highlight).
+        if (deleted == "=" && inserted.isEmpty() && a == b) {
+            val lineText = lines[a].text
+            val localEnd = end - starts[a]
+            val highlight = Markdown.inlineSpans(lineText).firstOrNull {
+                it.kind == InlineKind.HIGHLIGHT && it.markers.size >= 2 && it.markers.last().last + 1 == localEnd
+            }
+            if (highlight != null) {
+                val innerStart = highlight.markers.first().last + 1
+                val innerEnd = highlight.markers.last().first
+                val (nextLine, nextLocalCursor) = if (innerEnd - innerStart <= 1) {
+                    lineText.removeRange(highlight.whole.first, highlight.whole.last + 1) to highlight.whole.first
+                } else {
+                    lineText.removeRange(innerEnd - 1, innerEnd) to highlight.markers.last().last
+                }
+                val out = blocks.toMutableList()
+                out[run.first + a] = NoteBlocks.withText(lines[a], nextLine)
+                return Result(out, BlockFocus(lines[a].id, nextLocalCursor), exact = false)
+            }
+        }
         // Enter: split the line, carrying a list on (see NoteBlocks.enter). Over a selection, the selection goes first.
         if (inserted == "\n") {
             val base = if (deleted.isEmpty()) blocks else general(blocks, run, lines, old.removeRange(p, end), p, a, b).blocks
@@ -202,9 +222,12 @@ internal object NoteRuns {
         val a = lineAt(starts, start)
         val b = lineAt(starts, end)
         val slices = (a..b).mapNotNull { i ->
-            val len = lineTexts[i].length
-            val s = (start - starts[i]).coerceIn(0, len)
-            val e = (end - starts[i]).coerceIn(0, len)
+            val line = lineTexts[i]
+            val len = line.length
+            var s = (start - starts[i]).coerceIn(0, len)
+            var e = (end - starts[i]).coerceIn(0, len)
+            while (s < e && line[s].isWhitespace()) s++
+            while (e > s && line[e - 1].isWhitespace()) e--
             if (s < e) LineSlice(i, s, e) else null
         }
         if (slices.isEmpty()) return Triple(lineTexts, start, end)

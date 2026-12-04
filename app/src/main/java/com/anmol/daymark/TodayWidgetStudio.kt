@@ -192,32 +192,6 @@ private fun WidgetStudioHub(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(TodoBlue)
-                        .clickable {
-                            val blank = PRESETS.last().spec
-                            onEdit(
-                                blank.copy(
-                                    id = UUID.randomUUID().toString(),
-                                    onToday = false,
-                                    order = widgets.size
-                                )
-                            )
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Glyph(ZenIcon.Plus, OnAccent, 15.dp)
-                    Text(
-                        "New",
-                        color = OnAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 5.dp)
-                    )
-                }
             }
         }
 
@@ -395,7 +369,7 @@ private fun WidgetStudioHub(
             SettingsSection("Your widgets") {
                 if (widgets.isEmpty()) {
                     Text(
-                        "No widgets yet. Pick a starter template below or tap + New to build one.",
+                        "No widgets added yet. Pick a built-in widget below to configure and add it to Today.",
                         color = TodoMuted,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
@@ -465,21 +439,22 @@ private fun WidgetStudioHub(
         }
 
         item {
-            SettingsSection("Starter templates") {
-                PRESETS.forEachIndexed { index, preset ->
+            SettingsSection("Built-in widgets") {
+                BuiltInWidgets.ALL.forEachIndexed { index, builtIn ->
                     if (index > 0) SettingsDivider()
-                    val icon = when {
-                        preset.spec.includeNotifications -> ZenIcon.Bell
-                        preset.name.contains("Feed", ignoreCase = true) -> ZenIcon.Link
-                        preset.spec.includeDaymark -> ZenIcon.Sun
-                        else -> ZenIcon.Plus
+                    val existing = widgets.firstOrNull { it.templateId == builtIn.id }
+                    val icon = when (builtIn.id) {
+                        BuiltInWidgets.MAIL_SUMMARY -> ZenIcon.Inbox
+                        BuiltInWidgets.FEED_DIGEST -> ZenIcon.Link
+                        BuiltInWidgets.DAY_MOMENTUM -> ZenIcon.Sun
+                        else -> ZenIcon.Sparkle
                     }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
                                 onEdit(
-                                    preset.spec.copy(
+                                    existing ?: builtIn.defaultSpec.copy(
                                         id = UUID.randomUUID().toString(),
                                         onToday = false,
                                         order = widgets.size
@@ -491,12 +466,21 @@ private fun WidgetStudioHub(
                     ) {
                         Box(Modifier.width(36.dp)) { Glyph(icon, TodoBlue, 19.dp) }
                         Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(preset.name, color = TodoText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(builtIn.name, color = TodoText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                preset.subtitle,
+                                builtIn.subtitle,
                                 color = TodoMuted,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp
+                            )
+                        }
+                        if (existing != null) {
+                            Text(
+                                if (existing.onToday) "On Today" else "Added",
+                                color = if (existing.onToday) TodoBlue else TodoMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(end = 6.dp)
                             )
                         }
                         Glyph(ZenIcon.ChevronRight, TodoMuted, 17.dp)
@@ -640,7 +624,14 @@ internal fun WidgetCreatorPage(
 
     val storeVersion = TodayWidgetStore.version
     var savedSpec by remember(initial.id) { mutableStateOf(TodayWidgetStore.get(context, initial.id) ?: initial) }
-    val previewHtml = remember(storeVersion, initial.id) { TodayWidgetStore.readPreviewHtml(context, initial.id) }
+    val previewHtml = remember(storeVersion, initial.id, Look.light, Look.accent) {
+        val raw = TodayWidgetStore.readPreviewHtml(context, initial.id)
+        if (raw != null && !raw.contains("id=\"dw-stage\"")) {
+            TodayWidgetStore.rebuildPreview(context, initial.id, Look.light, Look.accent) ?: raw
+        } else {
+            raw
+        }
+    }
 
     var title by remember(initial.id) { mutableStateOf(initial.title) }
     var prompt by remember(initial.id) { mutableStateOf(initial.prompt) }
@@ -690,7 +681,6 @@ internal fun WidgetCreatorPage(
 
     var manualContext by remember(initial.id) { mutableStateOf(initial.manualContext) }
     var previewLight by remember(initial.id) { mutableStateOf(Look.light) }
-    var tweakText by remember(initial.id) { mutableStateOf("") }
     var showNotifSnippets by remember(initial.id) { mutableStateOf(false) }
 
     var notifAllowed by remember { mutableStateOf(WidgetNotifications.isEnabled(context)) }
@@ -722,7 +712,7 @@ internal fun WidgetCreatorPage(
 
     val working = activeJob?.isActive == true
     val aiProblem = Ai.problem(context)
-    val canSave = title.isNotBlank() && prompt.isNotBlank()
+    val canSave = title.isNotBlank()
 
     fun currentAgendaContext(): Triple<TodayAgenda, Long, Int> {
         val now = LocalDateTime.now()
@@ -821,22 +811,6 @@ internal fun WidgetCreatorPage(
         }
     }
 
-    fun buildAndPreview() {
-        if (!canSave) return
-        launchPreviewJob("Designing widget…") { draft ->
-            val sourceText = withContext(Dispatchers.IO) { gatherSources(draft) }
-            TodayWidgetRunner.buildWidget(
-                context = context,
-                spec = draft,
-                sourceText = sourceText,
-                light = previewLight,
-                accent = Look.accent,
-                onStatus = { st -> scope.launch(Dispatchers.Main) { status = st } },
-                onProgress = { msg -> scope.launch(Dispatchers.Main) { progressText = msg } }
-            )
-        }
-    }
-
     fun refreshPreviewData() {
         if (!canSave) return
         launchPreviewJob("Refreshing data…") { draft ->
@@ -849,27 +823,6 @@ internal fun WidgetCreatorPage(
                 accent = Look.accent,
                 onStatus = { st -> scope.launch(Dispatchers.Main) { status = st } }
             )
-        }
-    }
-
-    fun applyDesignTweak() {
-        val instruction = tweakText.trim()
-        if (instruction.isBlank() || !canSave) return
-        launchPreviewJob("Applying tweak…") { draft ->
-            val sourceText = withContext(Dispatchers.IO) { gatherSources(draft) }
-            val result = TodayWidgetRunner.redesignTemplate(
-                context = context,
-                spec = draft,
-                instruction = instruction,
-                sourceText = sourceText,
-                light = previewLight,
-                accent = Look.accent,
-                onStatus = { st -> scope.launch(Dispatchers.Main) { status = st } }
-            )
-            if (result.lastError == null) {
-                tweakText = ""
-            }
-            result
         }
     }
 
@@ -973,13 +926,13 @@ internal fun WidgetCreatorPage(
                             placeholder = "e.g. Morning Mail Brief",
                             singleLine = true
                         )
-                        StudioFieldLabel("Goal / Prompt")
+                        StudioFieldLabel("Focus instructions (optional)")
                         StudioTextField(
                             value = prompt,
                             onValueChange = { prompt = it },
-                            placeholder = "Describe what this widget should show and how it should look…",
+                            placeholder = "Optional guidance on what to highlight or filter…",
                             singleLine = false,
-                            minHeightDp = 92
+                            minHeightDp = 76
                         )
                     }
                     SettingsDivider()
@@ -1676,57 +1629,43 @@ internal fun WidgetCreatorPage(
 
             // 3. Visual check & preview
             item {
-                SettingsSection("Visual check & preview") {
+                val effectivePreviewHtml = remember(previewHtml, initial.templateId, previewLight, interaction) {
+                    previewHtml ?: BuiltInWidgets.byId(initial.templateId)?.let { builtIn ->
+                        TodayWidgetSkill.buildPreviewHtml(
+                            templateHtml = builtIn.templateHtml,
+                            dataJson = builtIn.sampleDataJson,
+                            themeCss = TodayWidgetSkill.themeCss(previewLight, Look.accent),
+                            talkable = interaction == WidgetInteraction.TALKABLE
+                        )
+                    }
+                }
+                SettingsSection("Preview") {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val canRefresh = canSave && !working && aiProblem == null
                         Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (canRefresh) TodoBlue else TodoCardRaised)
+                                .clickable(enabled = canRefresh) { refreshPreviewData() }
+                                .alpha(if (canRefresh) 1f else 0.55f)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val canBuild = canSave && !working && aiProblem == null
-                            Row(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (canBuild) TodoBlue else TodoCardRaised)
-                                    .clickable(enabled = canBuild) { buildAndPreview() }
-                                    .alpha(if (canBuild) 1f else 0.55f)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Glyph(ZenIcon.Sparkle, if (canBuild) OnAccent else TodoMuted, 15.dp)
-                                Text(
-                                    if (working && progressText != null) progressText!! else "Build & preview",
-                                    color = if (canBuild) OnAccent else TodoMuted,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
-                            val canRefresh = canSave && !working && aiProblem == null && previewHtml != null
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(TodoCardRaised)
-                                    .clickable(enabled = canRefresh) { refreshPreviewData() }
-                                    .alpha(if (canRefresh) 1f else 0.5f)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Glyph(ZenIcon.Repeat, TodoText, 15.dp)
-                                Text(
-                                    "Refresh data",
-                                    color = TodoText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
+                            Glyph(ZenIcon.Repeat, if (canRefresh) OnAccent else TodoMuted, 15.dp)
+                            Text(
+                                if (working && progressText != null) progressText!! else "Refresh preview with AI",
+                                color = if (canRefresh) OnAccent else TodoMuted,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
                         }
 
                         if (Ai.mode == AiMode.LOCAL || status != null) {
@@ -1755,10 +1694,10 @@ internal fun WidgetCreatorPage(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(Modifier.fillMaxWidth().padding(14.dp)) {
-                                if (previewHtml != null) {
+                                if (effectivePreviewHtml != null) {
                                     ArtifactWebView(
                                         widgetId = savedSpec.id,
-                                        previewHtml = previewHtml,
+                                        previewHtml = effectivePreviewHtml,
                                         pinnedHeightDp = savedSpec.pinnedHeightDp,
                                         light = previewLight,
                                         accent = Look.accent,
@@ -1767,7 +1706,7 @@ internal fun WidgetCreatorPage(
                                     )
                                 } else {
                                     Text(
-                                        "Tap Build & preview to generate and inspect the widget",
+                                        "Tap Refresh preview with AI to load live data",
                                         color = previewPlaceholderColor,
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp
@@ -1812,35 +1751,6 @@ internal fun WidgetCreatorPage(
                                         .background(GlassAccent)
                                         .clickable { openTestChat() }
                                         .padding(horizontal = 12.dp, vertical = 9.dp)
-                                )
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StudioFieldLabel("Design tweak")
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(Modifier.weight(1f)) {
-                                    StudioTextField(
-                                        value = tweakText,
-                                        onValueChange = { tweakText = it },
-                                        placeholder = "Tweak layout or style…",
-                                        singleLine = true
-                                    )
-                                }
-                                val canApply = tweakText.isNotBlank() && canSave && !working && aiProblem == null && previewHtml != null
-                                Text(
-                                    "Apply",
-                                    color = if (canApply) OnAccent else TodoMuted,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (canApply) TodoBlue else TodoCardRaised)
-                                        .clickable(enabled = canApply) { applyDesignTweak() }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
                                 )
                             }
                         }

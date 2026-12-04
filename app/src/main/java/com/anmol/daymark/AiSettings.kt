@@ -141,7 +141,7 @@ internal fun AiSettingsScreen(onBack: () -> Unit, onOpenWidgets: () -> Unit = {}
                             Glyph(ZenIcon.ChevronRight, TodoMuted, 17.dp)
                         }
                         SettingsDivider()
-                        SettingsRow(ZenIcon.LayoutGrid, "Today widgets", "Create, connect Gmail & feeds, preview & add to Today", onClick = onOpenWidgets)
+                        SettingsRow(ZenIcon.LayoutGrid, "Today widgets", "Built-in widgets, Gmail, MCP & feeds for Today", onClick = onOpenWidgets)
                     }
                     Note("Notifications are stored only on this phone and are only sent to your chosen AI model when refreshing a widget that uses them.")
                 }

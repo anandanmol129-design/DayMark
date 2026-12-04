@@ -65,7 +65,7 @@ class WidgetSetupActivity : ComponentActivity() {
 
         // The page itself follows the app's theme, in the widget's tab colour.
         Look.load(this)
-        Look.accent = when (kind) { WidgetKind.TASKS -> Accents.TODOS; WidgetKind.MONTH, WidgetKind.EVENTS -> Accents.CALENDAR; WidgetKind.HABIT -> Accents.TRACK; WidgetKind.NOTE -> Accents.NOTES }
+        Look.accent = when (kind) { WidgetKind.TASKS -> Accents.TODOS; WidgetKind.MONTH, WidgetKind.EVENTS -> Accents.CALENDAR; WidgetKind.HABIT -> Accents.TRACK; WidgetKind.NOTE -> Accents.NOTES; WidgetKind.AI -> Accents.TODAY }
         setContent {
             WidgetSetupScreen(kind, widgetId, snapshot, onDismiss = ::finish) { finish() }
         }
@@ -80,9 +80,11 @@ private fun WidgetSetupScreen(kind: WidgetKind, widgetId: Int, snapshot: BoardSn
     val pages = snapshot.todoPages
     val notes = remember { NoteWidgetProvider.pinnable(snapshot) }
     val habits = remember { HabitWidgets.habits(snapshot) }
+    val aiWidgets = remember { TodayWidgetStore.load(context); TodayWidgetStore.list(context) }
     var folderId by remember { mutableStateOf(TaskListWidgetProvider.folderFor(context, widgetId)?.takeIf { id -> pages.any { it.id == id } } ?: pages.first().id) }
     var noteId by remember { mutableStateOf(NoteWidgetProvider.noteFor(context, widgetId, snapshot)?.id ?: notes.firstOrNull()?.id) }
     var habitId by remember { mutableStateOf(HabitWidgets.habitFor(context, widgetId, snapshot)?.id ?: habits.firstOrNull()?.id) }
+    var aiWidgetId by remember { mutableStateOf(AiHomeWidgetProvider.specFor(context, widgetId)?.id ?: aiWidgets.firstOrNull()?.id) }
 
     fun save() {
         WidgetLook.save(context, widgetId, style)
@@ -94,6 +96,7 @@ private fun WidgetSetupScreen(kind: WidgetKind, widgetId: Int, snapshot: BoardSn
             WidgetKind.HABIT -> { WidgetActions.putString(context, widgetId, "habit", habitId); HabitMonthWidgetProvider().update(context, intArrayOf(widgetId)) }
             WidgetKind.MONTH -> MonthDetailedWidgetProvider().update(context, intArrayOf(widgetId))
             WidgetKind.EVENTS -> EventsDetailedWidgetProvider().update(context, intArrayOf(widgetId))
+            WidgetKind.AI -> { WidgetActions.putString(context, widgetId, AiHomeWidgetProvider.PREF_AI_WIDGET_ID, aiWidgetId); AiHomeWidgetProvider.update(context, manager, widgetId) }
         }
         onSaved()
     }
@@ -107,6 +110,7 @@ private fun WidgetSetupScreen(kind: WidgetKind, widgetId: Int, snapshot: BoardSn
             WidgetPreview(
                 kind, style, size, snapshot,
                 folder = pages.firstOrNull { it.id == folderId }, note = notes.firstOrNull { it.id == noteId }, habit = habits.firstOrNull { it.id == habitId },
+                aiWidget = aiWidgets.firstOrNull { it.id == aiWidgetId },
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
             )
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -139,6 +143,13 @@ private fun WidgetSetupScreen(kind: WidgetKind, widgetId: Int, snapshot: BoardSn
                         WidgetSettingsLabel("HABIT")
                         if (habits.isEmpty()) Hint("No habits yet. Add one in the Habits tab and it will show here.")
                         habits.forEach { habit -> HabitChoiceRow(habit, habit.id == habitId) { habitId = habit.id } }
+                    }
+                    WidgetKind.AI -> {
+                        WidgetSettingsLabel("AI WIDGET")
+                        if (aiWidgets.isEmpty()) Hint("No AI widgets yet. Add one in Settings › AI › Today widgets.")
+                        aiWidgets.forEach { w ->
+                            WidgetChoiceRow(w.title.ifBlank { "AI Widget" }, w.id == aiWidgetId, hint = w.refresh.label) { aiWidgetId = w.id }
+                        }
                     }
                     else -> {}
                 }
@@ -203,7 +214,7 @@ private fun HabitChoiceRow(habit: BoardCard, selected: Boolean, onClick: () -> U
 @Composable
 private fun WidgetPreview(
     kind: WidgetKind, style: WidgetStyle, size: WidgetTextSize, snapshot: BoardSnapshot,
-    folder: BoardPage?, note: BoardCard?, habit: BoardCard?, modifier: Modifier = Modifier
+    folder: BoardPage?, note: BoardCard?, habit: BoardCard?, aiWidget: TodayWidgetSpec? = null, modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(20.dp)
     Column(
@@ -215,6 +226,7 @@ private fun WidgetPreview(
             WidgetKind.EVENTS -> EventsPreview(style, snapshot)
             WidgetKind.HABIT -> HabitPreview(style, habit)
             WidgetKind.NOTE -> NotePreview(style, size, note)
+            WidgetKind.AI -> AiWidgetPreview(style, size, aiWidget)
         }
     }
 }
@@ -366,6 +378,42 @@ private fun ColumnScope.NotePreview(style: WidgetStyle, size: WidgetTextSize, no
                 fontSize = (if (line.title) size.headerSp else size.taskSp).sp, fontWeight = if (line.bold) FontWeight.Bold else FontWeight.Normal,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 1.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.AiWidgetPreview(style: WidgetStyle, size: WidgetTextSize, spec: TodayWidgetSpec?) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lines = remember(spec?.id) {
+        if (spec == null) emptyList()
+        else {
+            val data = TodayWidgetStore.readData(context, spec.id) ?: BuiltInWidgets.byId(spec.templateId)?.sampleDataJson
+            AiHomeWidgetData.linesOf(spec, data).take(6)
+        }
+    }
+    Row(Modifier.fillMaxWidth().background(style.header).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(spec?.title?.ifBlank { "AI Widget" } ?: "AI Widget", color = style.accentInk, fontSize = size.headerSp.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Glyph(ZenIcon.Repeat, style.muted, 15.dp)
+    }
+    if (lines.isEmpty()) {
+        Text("Add an AI widget in Settings › AI › Today widgets", color = style.muted, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+    } else {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            lines.forEach { line ->
+                val color = when (line.kind) {
+                    AiWidgetLineKind.SECTION, AiWidgetLineKind.STATS -> style.accentInk
+                    AiWidgetLineKind.SUMMARY, AiWidgetLineKind.SUBITEM -> style.muted
+                    else -> style.ink
+                }
+                val bold = line.kind == AiWidgetLineKind.HEADLINE || line.kind == AiWidgetLineKind.SECTION || line.kind == AiWidgetLineKind.STATS
+                val sp = when (line.kind) {
+                    AiWidgetLineKind.SECTION -> (size.taskSp - 3f).coerceAtLeast(10f)
+                    AiWidgetLineKind.SUMMARY, AiWidgetLineKind.SUBITEM -> (size.taskSp - 1.5f).coerceAtLeast(11.5f)
+                    else -> size.taskSp - 0.5f
+                }
+                Text(line.text, color = color, fontSize = sp.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

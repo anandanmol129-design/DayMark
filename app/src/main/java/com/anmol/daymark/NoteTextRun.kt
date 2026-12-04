@@ -81,12 +81,13 @@ private fun lineLead(block: NoteBlock): Dp = (block.prefix.takeWhile { it == ' '
 
 /**
  * Styles a run's text line by line: each line is its own paragraph with the block's size and weight, indented to clear its
- * marker (wrapped lines stay under the words), plus the inline bold/italic/code/link styling. Every character is kept, so
- * offsets map one to one.
+ * marker (wrapped lines stay under the words), plus the inline bold/italic/code/link styling. Highlight `==` markers are
+ * hidden while all other markers stay dimmed and offset mapping stays monotonic.
  */
 private class RunLook(private val looks: List<NoteBlock>, private val density: Density) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val parts = text.text.split('\n')
+        val lineTransforms = ArrayList<EditingTransform>(parts.size)
         val styled = buildAnnotatedString {
             parts.forEachIndexed { i, part ->
                 val block = looks.getOrNull(i) ?: NoteBlock(0, BlockKind.PARAGRAPH)
@@ -95,9 +96,11 @@ private class RunLook(private val looks: List<NoteBlock>, private val density: D
                 // Line spacing goes under each line and is trimmed from the paragraph's last line, which is the empty one
                 // after the break, so that line stays flat. The run's very last line has no such empty line after it.
                 val spacing = LineHeightStyle(LineHeightStyle.Alignment.Top, if (i < parts.lastIndex) LineHeightStyle.Trim.LastLineBottom else LineHeightStyle.Trim.None)
+                val line = Markdown.styledForEditingHiddenHighlights(part, style.color)
+                lineTransforms += line
                 withStyle(ParagraphStyle(lineHeight = style.lineHeight, lineHeightStyle = spacing, textIndent = TextIndent(inset, inset))) {
                     withStyle(SpanStyle(color = style.color, fontSize = style.fontSize, fontWeight = style.fontWeight, fontStyle = style.fontStyle, textDecoration = style.textDecoration)) {
-                        append(Markdown.styledForEditing(part, style.color))
+                        append(line.text)
                         // The break ends this line's paragraph. Android lays out an empty line after it; that line takes
                         // the field's base size, which is tiny (see RunBase), so it adds next to no height.
                         // The last line ends in a zero-width space instead, so an empty last line still has its full height.
@@ -106,16 +109,10 @@ private class RunLook(private val looks: List<NoteBlock>, private val density: D
                 }
             }
         }
-        return TransformedText(styled, ZeroWidthEnd(text.length))
+        return TransformedText(styled, Markdown.buildHiddenHighlightOffsetMapping(parts, lineTransforms, text.length))
     }
     override fun equals(other: Any?) = other is RunLook && other.looks == looks && other.density == density
     override fun hashCode() = looks.hashCode() * 31 + density.hashCode()
-}
-
-/** The words map one to one; the extra zero-width space at the end maps back to the end of the text. */
-private class ZeroWidthEnd(private val length: Int) : OffsetMapping {
-    override fun originalToTransformed(offset: Int) = offset
-    override fun transformedToOriginal(offset: Int) = offset.coerceAtMost(length)
 }
 
 /**
@@ -168,6 +165,7 @@ internal fun NoteTextRun(
     val density = LocalDensity.current
     val looks = lines.map { it.copy(id = 0, text = "") }
     val transformation = remember(looks, density) { RunLook(looks, density) }
+    val offsetMapping = remember(value.text) { Markdown.hiddenHighlightOffsetMapping(value.text) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val checkboxTouched = remember { booleanArrayOf(false) }
     val clipboard = LocalClipboard.current
@@ -208,7 +206,7 @@ internal fun NoteTextRun(
                 decorationBox = { field ->
                     Box {
                         field()
-                        layout?.let { RunMarkers(lines, it, hint, { checkboxTouched[0] = true }, onToggleCheck) }
+                        layout?.let { RunMarkers(lines, it, offsetMapping, hint, { checkboxTouched[0] = true }, onToggleCheck) }
                     }
                 }
             )
@@ -221,6 +219,7 @@ internal fun NoteTextRun(
 private fun RunMarkers(
     lines: List<NoteBlock>,
     layout: TextLayoutResult,
+    offsetMapping: OffsetMapping,
     hint: String?,
     onCheckboxTouch: () -> Unit,
     onToggleCheck: (NoteBlock) -> Unit
@@ -229,7 +228,7 @@ private fun RunMarkers(
     val starts = NoteRuns.lineStarts(lines)
     val density = LocalDensity.current
     lines.forEachIndexed { i, block ->
-        val start = starts[i]
+        val start = offsetMapping.originalToTransformed(starts[i])
         if (start > length) return@forEachIndexed
         val top = layout.getLineTop(layout.getLineForOffset(start))
         val lead = lineLead(block)
@@ -256,7 +255,8 @@ private fun RunMarkers(
                 ) { if (block.checked) Glyph(ZenIcon.Check, OnAccent, 12.dp) }
             }
             BlockKind.QUOTE -> {
-                val bottom = layout.getLineBottom(layout.getLineForOffset((start + block.text.length).coerceAtMost(length)))
+                val endOffset = offsetMapping.originalToTransformed(starts[i] + block.text.length).coerceAtMost(length)
+                val bottom = layout.getLineBottom(layout.getLineForOffset(endOffset))
                 val height = with(density) { (bottom - top).toDp() } - 6.dp
                 Box(Modifier.offset { IntOffset(lead.roundToPx(), top.roundToInt() + 3.dp.roundToPx()) }.width(3.dp).height(height.coerceAtLeast(4.dp)).clip(RoundedCornerShape(2.dp)).background(TodoBlue.copy(alpha = .7f)))
             }

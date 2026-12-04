@@ -1,6 +1,10 @@
 package com.anmol.daymark
 
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Canvas
@@ -20,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,14 +80,27 @@ internal fun GlassBackdrop(content: @Composable () -> Unit) {
             }
         }
     }) {
-        // The tab's two-tone colours lighting the top and bottom edges fade across when the tab changes (only the backdrop redraws).
-        val topGlow by androidx.compose.animation.animateColorAsState(Look.accent.topGlow, androidx.compose.animation.core.tween(480), label = "topEdgeGlow")
-        val bottomGlow by androidx.compose.animation.animateColorAsState(Look.accent.bottomGlow, androidx.compose.animation.core.tween(480), label = "bottomEdgeGlow")
+        // Fade the outgoing tab's top/bottom glow out, swap to the incoming tab's colours, then fade back in.
+        val targetTop = Look.accent.topGlow
+        val targetBottom = Look.accent.bottomGlow
+        var displayedTop by remember { mutableStateOf(targetTop) }
+        var displayedBottom by remember { mutableStateOf(targetBottom) }
+        val glowAlpha = remember { Animatable(1f) }
+        LaunchedEffect(targetTop, targetBottom) {
+            if (displayedTop != targetTop || displayedBottom != targetBottom) {
+                glowAlpha.animateTo(0f, tween(durationMillis = 180, easing = FastOutLinearInEasing))
+                displayedTop = targetTop
+                displayedBottom = targetBottom
+            }
+            if (glowAlpha.value < 1f) {
+                glowAlpha.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            }
+        }
         if (light) {
             // Material surfaces sit on a calm cream, lit by the tab's colours from beyond the top and bottom edges.
             Canvas(Modifier.fillMaxSize()) {
                 drawRect(TodoBackground)
-                drawEdgeGlow(topGlow, bottomGlow, EdgeGlowStrength)
+                drawEdgeGlow(displayedTop, displayedBottom, EdgeGlowStrength * glowAlpha.value)
             }
         } else {
             // Record the scene once per frame; glass panels reuse the blurred copy without redrawing.
@@ -97,7 +115,7 @@ internal fun GlassBackdrop(content: @Composable () -> Unit) {
                 }
             ) {
                 val clock = rememberBackdropClock(paused = { SystemClock.uptimeMillis() - lastTouch[0] < 1500 })
-                Canvas(Modifier.fillMaxSize()) { drawBackdrop(clock.value); drawEdgeGlow(topGlow, bottomGlow, EdgeGlowStrength) }
+                Canvas(Modifier.fillMaxSize()) { drawBackdrop(clock.value); drawEdgeGlow(displayedTop, displayedBottom, EdgeGlowStrength * glowAlpha.value) }
             }
         }
         // The content stays in one place whichever look is showing, so flipping the theme keeps its state.

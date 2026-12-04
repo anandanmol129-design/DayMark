@@ -76,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -356,6 +357,7 @@ internal fun NoteEditorSheet(
     val selectionActions = remember { NoteSelectionActions() }
     if (reading) {
         selectionActions.hasSelection = { false }
+        selectionActions.onShare = null
         selectionActions.onRemove = null
         selectionActions.onBold = null
         selectionActions.onItalic = null
@@ -370,6 +372,18 @@ internal fun NoteEditorSheet(
             val run = ordinal?.let { NoteRuns.runs(blocks).getOrNull(it) }
             run != null && !valueOf(ordinal, run).selection.collapsed
         }
+        selectionActions.onShare = {
+            val ordinal = activeRunOrdinal
+            val run = ordinal?.let { NoteRuns.runs(blocks).getOrNull(it) }
+            if (ordinal != null && run != null) {
+                val currentVal = valueOf(ordinal, run)
+                if (!currentVal.selection.collapsed) {
+                    val selected = currentVal.text.substring(currentVal.selection.min, currentVal.selection.max)
+                    val clean = selected.split('\n').joinToString("\n") { Markdown.styled(it).text }
+                    NoteShare.shareText(context, clean, title)
+                }
+            }
+        }
         selectionActions.onRemove = { removeRunSelection() }
         selectionActions.onBold = { toggleRunInline("**") }
         selectionActions.onItalic = { toggleRunInline("*") }
@@ -380,6 +394,15 @@ internal fun NoteEditorSheet(
         selectionActions.onQuote = { toggle(BlockKind.QUOTE) }
     } else if (transcriptField != null) {
         selectionActions.hasSelection = { transcriptField?.first?.selection?.collapsed == false }
+        selectionActions.onShare = {
+            transcriptField?.first?.let { tfv ->
+                if (!tfv.selection.collapsed) {
+                    val selected = tfv.text.substring(tfv.selection.min, tfv.selection.max)
+                    val clean = selected.split('\n').joinToString("\n") { Markdown.styled(it).text }
+                    NoteShare.shareText(context, clean, title)
+                }
+            }
+        }
         selectionActions.onRemove = {
             transcriptField?.let { (tfv, apply) ->
                 if (!tfv.selection.collapsed) {
@@ -406,6 +429,7 @@ internal fun NoteEditorSheet(
         selectionActions.onQuote = null
     } else {
         selectionActions.hasSelection = { false }
+        selectionActions.onShare = null
         selectionActions.onRemove = null
         selectionActions.onBold = null
         selectionActions.onItalic = null
@@ -507,24 +531,31 @@ internal fun NoteEditorSheet(
         NoteTextContextMenuHost(selectionActions) {
         val noteScroll = rememberScrollState()
         var bottomOverlayPx by remember { mutableIntStateOf(0) }
-        val imeAboveNavPx = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
-        val bottomClearancePx = bottomOverlayPx + imeAboveNavPx
+        var scrollBottomInWindow by remember { mutableFloatStateOf(0f) }
+        var toolbarTopInWindow by remember { mutableFloatStateOf(0f) }
+        val bottomOverlapPx = if (scrollBottomInWindow > 0f && toolbarTopInWindow > 0f) {
+            (scrollBottomInWindow - toolbarTopInWindow).coerceAtLeast(0f)
+        } else {
+            bottomOverlayPx.toFloat()
+        }
         val latestImeVisible = rememberUpdatedState(imeVisible)
         val latestHasSelection = rememberUpdatedState(selectionActions.hasSelection())
-        val latestBottomClearancePx = rememberUpdatedState(bottomClearancePx)
+        val latestBottomOverlapPx = rememberUpdatedState(bottomOverlapPx)
         val bringIntoViewMarginPx = with(density) { 24.dp.toPx() }
-        val bringIntoViewSpec = remember(density, bringIntoViewMarginPx) {
+        val bringIntoViewSpec = remember(density, bringIntoViewMarginPx, noteScroll) {
             object : BringIntoViewSpec {
                 override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
                     if (!latestImeVisible.value || latestHasSelection.value) return 0f
                     if (android.os.SystemClock.uptimeMillis() - lastKeyboardTypedAt[0] > 650L) return 0f
-                    val visibleBottom = (containerSize - latestBottomClearancePx.value).coerceAtLeast(1f)
-                    if (size > visibleBottom * 0.5f) return 0f
-                    return when {
-                        offset < bringIntoViewMarginPx -> offset - bringIntoViewMarginPx
-                        offset + size > visibleBottom - bringIntoViewMarginPx -> (offset + size) - (visibleBottom - bringIntoViewMarginPx)
-                        else -> 0f
-                    }
+                    return calculateNoteBringIntoViewDelta(
+                        offset = offset,
+                        size = size,
+                        containerSize = containerSize,
+                        bottomOverlapPx = latestBottomOverlapPx.value,
+                        marginPx = bringIntoViewMarginPx,
+                        scrollValue = noteScroll.value,
+                        maxScrollValue = noteScroll.maxValue
+                    )
                 }
             }
         }
@@ -541,7 +572,11 @@ internal fun NoteEditorSheet(
                     }
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth().onGloballyPositioned {
+                    scrollBottomInWindow = it.positionInWindow().y + it.size.height
+                }
+            ) {
             CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
             Column(Modifier.fillMaxSize().verticalScroll(noteScroll).padding(horizontal = 20.dp)) {
                 // The cover runs edge to edge across the sheet, with change/remove floating on it.
@@ -688,7 +723,7 @@ internal fun NoteEditorSheet(
                 }
             }
             }
-            NoteScrollbar(noteScroll, Modifier.align(Alignment.TopEnd).padding(bottom = with(density) { bottomClearancePx.toDp() }))
+            NoteScrollbar(noteScroll, Modifier.align(Alignment.TopEnd).padding(bottom = with(density) { bottomOverlapPx.toDp() }))
             }
         }
         // Bottom overlay keeps the toolbar and action buttons above the keyboard without changing the note scroll viewport.
@@ -729,7 +764,10 @@ internal fun NoteEditorSheet(
                 Modifier
                     .fillMaxWidth()
                     .background(GlassSheet.copy(alpha = 1f))
-                    .onGloballyPositioned { bottomOverlayPx = it.size.height }
+                    .onGloballyPositioned {
+                        bottomOverlayPx = it.size.height
+                        toolbarTopInWindow = it.positionInWindow().y
+                    }
             ) {
                 if (attaching) Text("Adding file…", color = TodoMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
                 if (reading) ReaderBar(look, ::setLook, onAssistant = if (canAssist) ({ assisting = true }) else null, onExit = { setReading(false) })
@@ -822,6 +860,27 @@ internal fun NoteEditorSheet(
         ),
         onDismiss = { assisting = false }
     )
+}
+
+/** Computes the bring-into-view scroll delta for the note editor without oscillating when the viewport is tight. */
+internal fun calculateNoteBringIntoViewDelta(
+    offset: Float,
+    size: Float,
+    containerSize: Float,
+    bottomOverlapPx: Float,
+    marginPx: Float,
+    scrollValue: Int,
+    maxScrollValue: Int
+): Float {
+    val visibleBottom = (containerSize - bottomOverlapPx).coerceAtLeast(0f)
+    if (visibleBottom <= 1f || size <= 0f || size > visibleBottom * 0.5f) return 0f
+    val margin = marginPx.coerceAtMost(((visibleBottom - size) / 2f).coerceAtLeast(0f))
+    val delta = when {
+        offset < margin -> (offset - margin).coerceAtLeast(-scrollValue.toFloat())
+        offset + size > visibleBottom - margin -> ((offset + size) - (visibleBottom - margin)).coerceAtMost((maxScrollValue - scrollValue).coerceAtLeast(0).toFloat())
+        else -> 0f
+    }
+    return if (kotlin.math.abs(delta) < 1f) 0f else delta
 }
 
 /** A round icon button floating over the note: [filled] in the tab's colour (Done), [active] tinted while on (reader mode). */
@@ -1495,17 +1554,20 @@ private fun EditableTranscriptChunk(
     }
 }
 
-/** 1:1 visual transformation for editable transcripts so inline markdown markers are dimmed and words styled. */
+/** Visual transformation for editable transcripts: hides `==` highlight markers while dimming other inline markers. */
 private object TranscriptEditingLook : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val parts = text.text.split('\n')
+        val lineTransforms = ArrayList<EditingTransform>(parts.size)
         val styled = buildAnnotatedString {
             parts.forEachIndexed { i, part ->
                 if (i > 0) append('\n')
-                append(Markdown.styledForEditing(part, TodoText))
+                val line = Markdown.styledForEditingHiddenHighlights(part, TodoText)
+                lineTransforms += line
+                append(line.text)
             }
         }
-        return TransformedText(styled, OffsetMapping.Identity)
+        return TransformedText(styled, Markdown.buildHiddenHighlightOffsetMapping(parts, lineTransforms, text.length))
     }
 }
 

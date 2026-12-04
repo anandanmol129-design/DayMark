@@ -9,39 +9,19 @@ import org.junit.Test
 
 class TodayWidgetEngineTest {
 
-    @Test fun parseTemplateBuildExtractsSchemaTemplateAndData() {
-        val reply = """
-            Here is your widget:
-            <schema>
-            { "headline": "string", "items": [{"title": "string"}] }
-            </schema>
-            <template>
-            ```html
-            <style>.card { padding: 8px; }</style>
-            <div id="app"></div>
-            <script>window.renderWidget = function(data) {};</script>
-            ```
-            </template>
-            <data>
-            {"headline":"3 emails","items":[{"title":"Invoice due"}]}
-            </data>
-        """.trimIndent()
-
-        val (schema, template, data) = TodayWidgetSkill.parseTemplateBuild(reply)
-        assertNotNull(schema)
-        assertTrue(schema!!.contains("headline"))
-        assertNotNull(template)
-        assertTrue(template!!.contains("window.renderWidget"))
-        assertFalse(template.contains("```"))
-        assertNotNull(data)
-        assertTrue(data!!.contains("Invoice due"))
-    }
-
-    @Test fun parseTemplateBuildHandlesMalformedReplyGracefully() {
-        val (schema, template, data) = TodayWidgetSkill.parseTemplateBuild("Just some plain prose with no tags or JSON.")
-        assertNull(schema)
-        assertNull(template)
-        assertNull(data)
+    @Test fun builtInWidgetsHaveValidTemplatesSchemasAndSampleData() {
+        assertEquals(4, BuiltInWidgets.ALL.size)
+        for (builtIn in BuiltInWidgets.ALL) {
+            assertEquals(builtIn, BuiltInWidgets.byId(builtIn.id))
+            assertEquals(builtIn.id, builtIn.defaultSpec.templateId)
+            assertTrue("${builtIn.id} template should define window.renderWidget", builtIn.templateHtml.contains("window.renderWidget"))
+            assertNotNull("${builtIn.id} sampleDataJson should be valid JSON", TodayWidgetSkill.extractJsonObject(builtIn.sampleDataJson))
+            assertTrue("${builtIn.id} schema should be non-blank", builtIn.dataSchema.isNotBlank())
+            val prompt = TodayWidgetSkill.dataUpdateSystemPrompt(builtIn.defaultSpec)
+            assertTrue(prompt.contains(builtIn.defaultSpec.title))
+            assertTrue(prompt.contains(builtIn.dataSchema))
+        }
+        assertNull(BuiltInWidgets.byId("nonexistent_template"))
     }
 
     @Test fun extractJsonObjectHandlesFencesAndSurroundingProse() {
@@ -87,6 +67,9 @@ class TodayWidgetEngineTest {
         assertFalse(html.contains("</script><script>alert(1)"))
         assertTrue(html.contains("<\\/script>"))
         assertTrue(html.contains("window.__WIDGET_TALKABLE__ = true;"))
+        assertTrue(html.contains("id=\"dw-stage\""))
+        assertTrue(html.contains("getBoundingClientRect().height"))
+        assertFalse(html.contains("documentElement.scrollHeight"))
     }
 
     @Test fun parseRssAndAtomFeedsExtractsItemsCleanly() {
@@ -144,19 +127,12 @@ class TodayWidgetEngineTest {
         assertFalse(WidgetNotifications.matchesFilter(whatsapp, "bank, proton"))
     }
 
-    @Test fun parseTemplateBuildHandlesUnclosedTagsAndTrailingCommas() {
+    @Test fun extractJsonObjectHandlesCommentsAndTrailingCommas() {
         val messy = """
-            <schema>
-            {"headline":"string"}
-            <template>
-            <div id="app"></div><script>window.renderWidget = function(){};</script>
-            <data>
             // comment line from model
             {"headline":"Mail","items":[{"title":"Invoice",},],}
         """.trimIndent()
-        val (schema, template, data) = TodayWidgetSkill.parseTemplateBuild(messy)
-        assertNotNull(schema)
-        assertNotNull(template)
+        val data = TodayWidgetSkill.extractJsonObject(messy)
         assertNotNull(data)
         assertTrue(data!!.contains("Invoice"))
     }
@@ -167,5 +143,15 @@ class TodayWidgetEngineTest {
         assertTrue(TodayBrief.system.contains("###"))
         assertTrue(TodayBrief.system.contains("**bold**"))
         assertTrue(TodayBrief.system.contains("- "))
+    }
+
+    @Test fun aiHomeWidgetKindAndEmptyDataAreSafe() {
+        assertEquals("AI", WidgetKind.AI.title)
+        assertTrue(WidgetKind.AI.usesTextSize)
+        assertTrue(WidgetKind.AI.usesAccent)
+        val mailSpec = BuiltInWidgets.byId(BuiltInWidgets.MAIL_SUMMARY)!!.defaultSpec
+        assertTrue(AiHomeWidgetData.linesOf(mailSpec, null).isEmpty())
+        assertTrue(AiHomeWidgetData.linesOf(mailSpec, "").isEmpty())
+        assertTrue(AiHomeWidgetData.linesOf(mailSpec, "not json").isEmpty())
     }
 }

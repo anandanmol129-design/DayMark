@@ -1,5 +1,6 @@
 package com.anmol.daymark
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -228,5 +229,73 @@ class NoteRunsTest {
         // Delete "lk\neggs\nja" (2..12 in "milk\neggs\njam").
         val multiRemoved = NoteRuns.removeSelection(multi, runOf(multi), 2, 12)!!
         assertEquals("- mim", md(multiRemoved.blocks))
+    }
+
+    @Test fun styledForEditingHiddenHighlightsHidesMarkersAndMapsOffsetsMonotonically() {
+        val raw = "Hi ==world== and **bold**!"
+        val transform = Markdown.styledForEditingHiddenHighlights(raw, Color.White)
+        assertEquals("Hi world and **bold**!", transform.text.text)
+        assertTrue(transform.text.spanStyles.any { it.start == 3 && it.end == 8 && it.item.background.alpha > 0f })
+
+        // Selecting "world" in transformed text (3..8) maps to "==world==" in raw text (3..12).
+        assertEquals(3, transform.transToOrig[3])
+        assertEquals(12, transform.transToOrig[8])
+        // Both arrays are monotonically non-decreasing and within valid bounds.
+        for (i in 1 until transform.origToTrans.size) {
+            assertTrue(transform.origToTrans[i] >= transform.origToTrans[i - 1])
+            assertTrue(transform.origToTrans[i] <= transform.text.length)
+        }
+        for (i in 1 until transform.transToOrig.size) {
+            assertTrue(transform.transToOrig[i] >= transform.transToOrig[i - 1])
+            assertTrue(transform.transToOrig[i] <= raw.length)
+        }
+
+        // Adjacent highlights stay cleanly separated.
+        val adj = Markdown.styledForEditingHiddenHighlights("==a====b==", Color.White)
+        assertEquals("ab", adj.text.text)
+        assertEquals(0, adj.transToOrig[0])
+        assertEquals(5, adj.transToOrig[1])
+        assertEquals(10, adj.transToOrig[2])
+
+        // Multi-line mapping stays monotonic across line breaks.
+        val multi = "first ==hi==\nsecond ==there=="
+        val mapping = Markdown.hiddenHighlightOffsetMapping(multi)
+        val transLen = multi.split('\n').joinToString("\n") { Markdown.styledForEditingHiddenHighlights(it, Color.White).text.text }.length
+        assertEquals(0, mapping.originalToTransformed(0))
+        assertEquals(transLen, mapping.originalToTransformed(multi.length))
+        assertEquals(multi.length, mapping.transformedToOriginal(transLen))
+        var prevO = 0
+        for (i in 0..multi.length) {
+            val mapped = mapping.originalToTransformed(i)
+            assertTrue(mapped in prevO..transLen)
+            prevO = mapped
+        }
+        var prevT = 0
+        for (i in 0..transLen) {
+            val mapped = mapping.transformedToOriginal(i)
+            assertTrue(mapped in prevT..multi.length)
+            prevT = mapped
+        }
+    }
+
+    @Test fun toggleInlineTrimsWhitespaceAndBackspaceEditsInsideHighlight() {
+        // Trailing space in selection does not prevent valid ==word== span.
+        val blocks = NoteBlocks.parse("hello world")
+        val wrapped = NoteRuns.toggleInline(blocks, runOf(blocks), 0, 6, "==")
+        assertEquals("==hello== world", md(wrapped.blocks))
+        assertEquals(0, wrapped.selectionStart)
+        assertEquals(9, wrapped.selectionEnd)
+
+        // Backspace right after closing `==` deletes last inner character instead of breaking `==`.
+        val afterBs = NoteRuns.edit(wrapped.blocks, runOf(wrapped.blocks), "==hello= world", 8)!!
+        assertEquals("==hell== world", md(afterBs.blocks))
+        assertFalse(afterBs.exact)
+        assertEquals(8, afterBs.focus!!.cursor)
+
+        // Backspace on 1-char highlight unwraps it cleanly.
+        val single = NoteBlocks.parse("==a==")
+        val cleared = NoteRuns.edit(single, runOf(single), "==a=", 4)!!
+        assertEquals("", md(cleared.blocks))
+        assertEquals(0, cleared.focus!!.cursor)
     }
 }

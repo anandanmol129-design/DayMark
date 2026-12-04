@@ -6,4 +6,5 @@
     <string name="widget_events_detailed_description">Your upcoming events, as a compact list or a 7-day agenda</string>
     <string name="widget_habit_month_description">One habit\'s month or year as coloured squares, with its streak and a tap to check in</string>
     <string name="widget_note_description">Keep one note on your home screen</string>
+    <string name="widget_ai_description">Keep one of your Today AI widgets (Mail Summary, Day Momentum, Feed Digest, or Action Plan) on your home screen</string>
 </resources>

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -34,11 +36,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,7 +86,15 @@ internal fun rememberSavedBitmap(path: String): ImageBitmap? {
  * hold one to lift it, then drop it on the trash, share or Private bins, just like a note.
  */
 @Composable
-internal fun SavedGrid(saves: List<BoardCard>, drag: TaskDragState, folderId: String, onOpen: (BoardCard) -> Unit, modifier: Modifier) {
+internal fun SavedGrid(
+    saves: List<BoardCard>,
+    childrenByNotebook: Map<String, List<BoardCard>>,
+    drag: TaskDragState,
+    folderId: String,
+    onOpen: (BoardCard) -> Unit,
+    onOpenNotebook: (BoardCard) -> Unit,
+    modifier: Modifier
+) {
     var viewing by remember { mutableStateOf<BoardCard?>(null) }
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
@@ -91,10 +105,20 @@ internal fun SavedGrid(saves: List<BoardCard>, drag: TaskDragState, folderId: St
     ) {
         items(saves, key = { it.id }) { save ->
             Box(Modifier.animateItem()) {
-                // Saves keep their date order, so a lifted one isn't reordered (null order): it only goes to a bin.
-                SaveTile(save, Modifier.dragRow(drag, save, folderId, null, SaveShape) {
-                    if (save.title.isBlank() && save.details.isBlank() && save.link.isBlank() && save.imagePath.isNotBlank()) viewing = save else onOpen(save)
-                })
+                val isTarget = drag.stackTargetId == save.id
+                // Saves keep their date order, so a lifted one isn't reordered (null order): it only goes to a bin or stacks onto another save/notebook.
+                val rowModifier = Modifier.dragRow(drag, save, folderId, null, SaveShape) {
+                    when {
+                        save.isNotebook -> onOpenNotebook(save)
+                        save.title.isBlank() && save.details.isBlank() && save.link.isBlank() && save.imagePath.isNotBlank() -> viewing = save
+                        else -> onOpen(save)
+                    }
+                }
+                if (save.isNotebook) {
+                    SavedNotebookTile(save, childrenByNotebook[save.id].orEmpty(), isStackTarget = isTarget, modifier = rowModifier)
+                } else {
+                    SaveTile(save, isStackTarget = isTarget, modifier = rowModifier)
+                }
             }
         }
     }
@@ -136,9 +160,107 @@ internal fun ImageViewer(path: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SaveTile(save: BoardCard, modifier: Modifier) {
-    Surface(color = TodoCard, shape = SaveShape, border = GlassStroke, modifier = modifier.glassBlur(SaveShape).fillMaxWidth()) {
+private fun SaveTile(save: BoardCard, isStackTarget: Boolean, modifier: Modifier) {
+    val border = if (isStackTarget) BorderStroke(2.dp, TodoBlue) else GlassStroke
+    val bg = if (isStackTarget) GlassAccent else TodoCard
+    Surface(color = bg, shape = SaveShape, border = border, modifier = modifier.glassBlur(SaveShape).fillMaxWidth()) {
         SaveTileContent(save)
+    }
+}
+
+/** A stacked notebook card inside the Saved grid, showing its cover (or child preview) and stacked bottom strips. */
+@Composable
+private fun SavedNotebookTile(
+    notebook: BoardCard,
+    children: List<BoardCard>,
+    isStackTarget: Boolean,
+    modifier: Modifier
+) {
+    val border = if (isStackTarget) BorderStroke(2.dp, TodoBlue) else GlassStroke
+    val bg = if (isStackTarget) GlassAccent else TodoCard
+    Column(modifier.fillMaxWidth()) {
+        Surface(color = bg, shape = SaveShape, border = border, modifier = Modifier.glassBlur(SaveShape).fillMaxWidth()) {
+            SavedNotebookTileContent(notebook, children)
+        }
+        val stripShape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+        Box(
+            Modifier
+                .padding(horizontal = 12.dp)
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(stripShape)
+                .background(TodoCard)
+                .border(GlassStroke, stripShape)
+        )
+        Box(
+            Modifier
+                .padding(horizontal = 22.dp)
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
+                .background(TodoCard.copy(alpha = TodoCard.alpha * .65f))
+        )
+    }
+}
+
+/** Inner content of a Saved notebook tile, also drawn when lifted during drag. */
+@Composable
+internal fun SavedNotebookTileContent(notebook: BoardCard, children: List<BoardCard>) {
+    val orderedChildren = remember(children) { notesInOrder(children) }
+    val coverPath = notebook.imagePath.ifBlank { orderedChildren.firstOrNull { it.imagePath.isNotBlank() }?.imagePath.orEmpty() }
+    val bitmap = rememberSavedBitmap(coverPath)
+    val countText = "${children.size} save${if (children.size == 1) "" else "s"}"
+    Column {
+        bitmap?.let { Image(it, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth()) }
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(TodoBlue.copy(alpha = .14f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Glyph(ZenIcon.Book, TodoBlue, 12.dp)
+                    Text(countText, color = TodoBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (notebook.pinned) Glyph(ZenIcon.Pin, TodoBlue, 12.dp)
+            }
+            Text(
+                notebook.title.ifBlank { "Notebook" },
+                color = TodoText,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (coverPath.isBlank() && orderedChildren.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    orderedChildren.take(3).forEach { child ->
+                        val label = child.title.ifBlank {
+                            child.link.takeIf { it.isNotBlank() }?.let(Saves::domainOf) ?: child.displayTitle
+                        }
+                        Text(
+                            "• $label",
+                            color = TodoText.copy(alpha = .75f),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (orderedChildren.size > 3) {
+                        Text(
+                            "+ ${orderedChildren.size - 3} more",
+                            color = TodoMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

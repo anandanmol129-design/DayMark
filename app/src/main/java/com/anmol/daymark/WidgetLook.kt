@@ -27,7 +27,8 @@ enum class WidgetKind(val title: String, val views: List<WidgetView>, val defaul
     MONTH("Calendar month", listOf(WidgetView.COMPACT, WidgetView.DETAILED), WidgetView.DETAILED, WidgetAccent.BLUE, false),
     EVENTS("Events", listOf(WidgetView.COMPACT, WidgetView.DETAILED), WidgetView.DETAILED, WidgetAccent.BLUE, false),
     HABIT("Habit", listOf(WidgetView.MONTH, WidgetView.YEAR), WidgetView.MONTH, WidgetAccent.MINT, false, usesAccent = false), // habits draw in their own colour
-    NOTE("Note", emptyList(), null, WidgetAccent.SUNFLOWER, true);
+    NOTE("Note", emptyList(), null, WidgetAccent.SUNFLOWER, true),
+    AI("AI", emptyList(), null, WidgetAccent.GRAPE, true);
 
     companion object {
         /** Which widget a placed widget id is, from its provider. */
@@ -37,6 +38,7 @@ enum class WidgetKind(val title: String, val views: List<WidgetView>, val defaul
             EventsDetailedWidgetProvider::class.java.name -> EVENTS
             HabitMonthWidgetProvider::class.java.name -> HABIT
             NoteWidgetProvider::class.java.name -> NOTE
+            AiHomeWidgetProvider::class.java.name -> AI
             else -> null
         }
     }

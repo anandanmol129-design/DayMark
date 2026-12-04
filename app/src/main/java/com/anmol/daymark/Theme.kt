@@ -26,11 +26,11 @@ internal data class Accent(
 
 /** "Sorbet": every tab gets its own bright colour, and the whole app takes it on. */
 internal object Accents {
-    val TODAY = Accent(Color(0xFFE028B8), Color.White, Color(0xFFB81292), Color(0xFFFFE0F6), topGlow = Color(0xFFD400EB), bottomGlow = Color(0xFF1B24F0))
-    val TODOS = Accent(Color(0xFFFF5A5F), Color.White, Color(0xFFD7263D), Color(0xFFFFE2E0), topGlow = Color(0xFFFF3860), bottomGlow = Color(0xFF8C1EFF))
-    val CALENDAR = Accent(Color(0xFF3D5AFE), Color.White, Color(0xFF2F4AE8), Color(0xFFE1E6FF), topGlow = Color(0xFF00B4FF), bottomGlow = Color(0xFF2B22F0))
-    val NOTES = Accent(Color(0xFFFFC23C), Color(0xFF2B1D00), Color(0xFF9A6200), Color(0xFFFFF0C4), topGlow = Color(0xFFFFAE00), bottomGlow = Color(0xFFD92B5A))
-    val TRACK = Accent(Color(0xFF1DB97A), Color.White, Color(0xFF0B8A56), Color(0xFFD3F5E5), topGlow = Color(0xFF00D68F), bottomGlow = Color(0xFF005CE6))
+    val TODAY = Accent(Color(0xFFE53935), Color.White, Color(0xFFB71C2E), Color(0xFFFFE2E0), topGlow = Color(0xFFF07143), bottomGlow = Color(0xFFA60B32))
+    val TODOS = Accent(Color(0xFF7C3AED), Color.White, Color(0xFF5B21B6), Color(0xFFEDE4FF), topGlow = Color(0xFFB845FF), bottomGlow = Color(0xFF3B28E8))
+    val CALENDAR = Accent(Color(0xFF0097B2), Color.White, Color(0xFF006D82), Color(0xFFD9F4FA), topGlow = Color(0xFF38C8FF), bottomGlow = Color(0xFF008B9E))
+    val NOTES = Accent(Color(0xFF16A368), Color.White, Color(0xFF0B7A4B), Color(0xFFD8F7E8), topGlow = Color(0xFF7CEB65), bottomGlow = Color(0xFF005E36))
+    val TRACK = Accent(Color(0xFFE5A900), Color(0xFF2B1D00), Color(0xFF946200), Color(0xFFFFF3C4), topGlow = Color(0xFFFFEB5C), bottomGlow = Color(0xFFD99400))
     val PRIVATE = Accent(Color(0xFF7C4DFF), Color.White, Color(0xFF6236E0), Color(0xFFEAE2FF), topGlow = Color(0xFFA630FF), bottomGlow = Color(0xFF1418B8))
 
     fun of(workspace: Workspace?, private: Boolean) = when {

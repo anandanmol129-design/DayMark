@@ -117,11 +117,9 @@ internal class TodayWidgetsController(
     internal var light: Boolean,
     internal var accent: Accent
 ) {
-    var showCreate by mutableStateOf(false)
     var editingSpec by mutableStateOf<TodayWidgetSpec?>(null)
     var chattingSpec by mutableStateOf<Pair<TodayWidgetSpec, String?>?>(null)
     var pasteTarget by mutableStateOf<TodayWidgetSpec?>(null)
-    var redesignTarget by mutableStateOf<TodayWidgetSpec?>(null)
 
     val jobs = mutableStateMapOf<String, Job>()
     val statuses = mutableStateMapOf<String, AiStatus?>()
@@ -129,10 +127,6 @@ internal class TodayWidgetsController(
 
     val workingIds: Set<String>
         get() = jobs.keys
-
-    fun openCreate() {
-        showCreate = true
-    }
 
     fun openChat(spec: TodayWidgetSpec, initialPrompt: String? = null) {
         val latest = TodayWidgetStore.get(appContext, spec.id) ?: spec
@@ -152,37 +146,6 @@ internal class TodayWidgetsController(
             TodayWidgetRunner.refreshWidgetData(
                 context = appContext,
                 spec = spec,
-                sourceText = sourceText,
-                light = light,
-                accent = accent,
-                onStatus = { st -> scope.launch(Dispatchers.Main) { statuses[spec.id] = st } }
-            )
-        }
-    }
-
-    fun build(spec: TodayWidgetSpec) {
-        launchWidgetJob(spec.id, "Designing widget…") {
-            val sourceText = withContext(Dispatchers.IO) { gatherSources(spec) }
-            TodayWidgetRunner.buildWidget(
-                context = appContext,
-                spec = spec,
-                sourceText = sourceText,
-                light = light,
-                accent = accent,
-                onStatus = { st -> scope.launch(Dispatchers.Main) { statuses[spec.id] = st } },
-                onProgress = { msg -> scope.launch(Dispatchers.Main) { progresses[spec.id] = msg } }
-            )
-        }
-    }
-
-    fun redesign(spec: TodayWidgetSpec, instruction: String) {
-        if (instruction.isBlank()) return
-        launchWidgetJob(spec.id, "Redesigning…") {
-            val sourceText = withContext(Dispatchers.IO) { gatherSources(spec) }
-            TodayWidgetRunner.redesignTemplate(
-                context = appContext,
-                spec = spec,
-                instruction = instruction,
                 sourceText = sourceText,
                 light = light,
                 accent = accent,
@@ -293,20 +256,15 @@ internal fun rememberTodayWidgetsController(
         )
     }
 
-    if (controller.showCreate || controller.editingSpec != null) {
+    controller.editingSpec?.let { editing ->
         TodayWidgetEditorSheet(
-            existing = controller.editingSpec,
-            existingCount = TodayWidgetStore.list(context).size,
-            onDismiss = {
-                controller.showCreate = false
-                controller.editingSpec = null
-            },
-            onSave = { savedSpec, rebuild ->
+            existing = editing,
+            onDismiss = { controller.editingSpec = null },
+            onSave = { savedSpec, shouldRefresh ->
                 TodayWidgetStore.upsert(context, savedSpec)
-                controller.showCreate = false
                 controller.editingSpec = null
-                if (rebuild) {
-                    controller.build(savedSpec)
+                if (shouldRefresh) {
+                    controller.refresh(savedSpec)
                 } else {
                     TodayWidgetStore.rebuildPreview(context, savedSpec.id, Look.light, Look.accent)
                 }
@@ -323,17 +281,6 @@ internal fun rememberTodayWidgetsController(
                 TodayWidgetStore.upsert(context, updated)
                 controller.pasteTarget = null
                 controller.refresh(updated)
-            }
-        )
-    }
-
-    controller.redesignTarget?.let { target ->
-        RedesignDialog(
-            spec = target,
-            onDismiss = { controller.redesignTarget = null },
-            onApply = { instruction ->
-                controller.redesignTarget = null
-                controller.redesign(target, instruction)
             }
         )
     }
@@ -371,7 +318,14 @@ internal fun TodayWidgetCard(
     val working = spec.id in controller.workingIds
     val status = controller.statuses[spec.id]
     val progress = controller.progresses[spec.id]
-    val previewHtml = remember(storeVersion, spec.id) { TodayWidgetStore.readPreviewHtml(context, spec.id) }
+    val previewHtml = remember(storeVersion, spec.id, Look.light, Look.accent) {
+        val raw = TodayWidgetStore.readPreviewHtml(context, spec.id)
+        if (raw != null && !raw.contains("id=\"dw-stage\"")) {
+            TodayWidgetStore.rebuildPreview(context, spec.id, Look.light, Look.accent) ?: raw
+        } else {
+            raw
+        }
+    }
     val lastAssistantMsg = remember(storeVersion, spec.id) {
         if (spec.interaction == WidgetInteraction.TALKABLE) {
             TodayWidgetStore.loadChat(context, spec.id).lastOrNull { !it.fromUser }?.text
@@ -404,7 +358,7 @@ internal fun TodayWidgetCard(
                     val subtitle = when {
                         working -> progress ?: "Updating…"
                         spec.lastUpdatedAt > 0L -> "Updated ${formatUpdatedTimestamp(spec.lastUpdatedAt)}"
-                        else -> "Tap to build"
+                        else -> "Tap to load"
                     }
                     Text(
                         subtitle,
@@ -452,11 +406,6 @@ internal fun TodayWidgetCard(
                             onClick = { menuOpen = false; controller.pasteTarget = spec }
                         )
                         DropdownMenuItem(
-                            text = { Text("Redesign look", color = TodoText) },
-                            enabled = !working,
-                            onClick = { menuOpen = false; controller.redesignTarget = spec }
-                        )
-                        DropdownMenuItem(
                             text = { Text("Edit widget", color = TodoText) },
                             onClick = { menuOpen = false; controller.editingSpec = spec }
                         )
@@ -491,13 +440,13 @@ internal fun TodayWidgetCard(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(TodoCardRaised)
-                            .clickable(enabled = !working) { controller.build(spec) }
+                            .clickable(enabled = !working) { controller.refresh(spec) }
                             .padding(14.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Glyph(ZenIcon.Sparkle, TodoBlue, 16.dp)
                             Text(
-                                if (working) (progress ?: "Building widget…") else "Tap to build widget",
+                                if (working) (progress ?: "Updating widget…") else "Tap to load widget",
                                 color = TodoText,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1062,14 +1011,13 @@ private enum class NotificationFilterKind(val label: String, val filterValue: St
     CUSTOM("Custom", "custom")
 }
 
-/** Modal editor for creating a new widget from presets or configuring an existing widget's prompt and sources. */
+/** Modal editor for configuring an existing built-in widget's focus instructions and sources. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TodayWidgetEditorSheet(
-    existing: TodayWidgetSpec?,
-    existingCount: Int,
+    existing: TodayWidgetSpec,
     onDismiss: () -> Unit,
-    onSave: (spec: TodayWidgetSpec, rebuild: Boolean) -> Unit
+    onSave: (spec: TodayWidgetSpec, refresh: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1085,77 +1033,54 @@ private fun TodayWidgetEditorSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val defaultSpec = remember(existing) {
-        existing ?: PRESETS.first().spec.copy(id = UUID.randomUUID().toString(), order = existingCount)
-    }
+    var title by remember(existing.id) { mutableStateOf(existing.title) }
+    var prompt by remember(existing.id) { mutableStateOf(existing.prompt) }
+    var interaction by remember(existing.id) { mutableStateOf(existing.interaction) }
+    var refresh by remember(existing.id) { mutableStateOf(existing.refresh) }
+    var includeDaymark by remember(existing.id) { mutableStateOf(existing.includeDaymark) }
+    var includeNotifications by remember(existing.id) { mutableStateOf(existing.includeNotifications) }
 
-    var title by remember(defaultSpec.id) { mutableStateOf(defaultSpec.title) }
-    var prompt by remember(defaultSpec.id) { mutableStateOf(defaultSpec.prompt) }
-    var interaction by remember(defaultSpec.id) { mutableStateOf(defaultSpec.interaction) }
-    var refresh by remember(defaultSpec.id) { mutableStateOf(defaultSpec.refresh) }
-    var includeDaymark by remember(defaultSpec.id) { mutableStateOf(defaultSpec.includeDaymark) }
-    var includeNotifications by remember(defaultSpec.id) { mutableStateOf(defaultSpec.includeNotifications) }
-
-    val initialFilterKind = remember(defaultSpec.id) {
-        when (defaultSpec.notificationFilter.lowercase(Locale.ROOT)) {
+    val initialFilterKind = remember(existing.id) {
+        when (existing.notificationFilter.lowercase(Locale.ROOT)) {
             "mail" -> NotificationFilterKind.MAIL
             "messages" -> NotificationFilterKind.MESSAGES
             "all" -> NotificationFilterKind.ALL
             else -> NotificationFilterKind.CUSTOM
         }
     }
-    var filterKind by remember(defaultSpec.id) { mutableStateOf(initialFilterKind) }
-    var customFilter by remember(defaultSpec.id) {
+    var filterKind by remember(existing.id) { mutableStateOf(initialFilterKind) }
+    var customFilter by remember(existing.id) {
         mutableStateOf(
-            if (initialFilterKind == NotificationFilterKind.CUSTOM) defaultSpec.notificationFilter else ""
+            if (initialFilterKind == NotificationFilterKind.CUSTOM) existing.notificationFilter else ""
         )
     }
 
-    val feeds = remember(defaultSpec.id) {
-        mutableStateListOf<WidgetFeedSource>().apply { addAll(defaultSpec.feeds) }
+    val feeds = remember(existing.id) {
+        mutableStateListOf<WidgetFeedSource>().apply { addAll(existing.feeds) }
     }
     var newFeedLabel by remember { mutableStateOf("") }
     var newFeedUrl by remember { mutableStateOf("") }
-    var manualContext by remember(defaultSpec.id) { mutableStateOf(defaultSpec.manualContext) }
-    var selectedPresetName by remember(defaultSpec.id) {
-        mutableStateOf(if (existing == null) PRESETS.first().name else null)
-    }
+    var manualContext by remember(existing.id) { mutableStateOf(existing.manualContext) }
 
     val aiProblem = Ai.problem(context)
-    val canSave = title.isNotBlank() && prompt.isNotBlank()
+    val canSave = title.isNotBlank()
 
     fun buildSpec(): TodayWidgetSpec {
         val resolvedFilter = when (filterKind) {
             NotificationFilterKind.CUSTOM -> customFilter.trim().ifBlank { "all" }
             else -> filterKind.filterValue
         }
-        return if (existing != null) {
-            existing.copy(
-                title = title.trim(),
-                prompt = prompt.trim(),
-                interaction = interaction,
-                refresh = refresh,
-                includeDaymark = includeDaymark,
-                includeNotifications = includeNotifications,
-                notificationFilter = resolvedFilter,
-                feeds = feeds.toList(),
-                manualContext = manualContext.trim()
-            )
-        } else {
-            TodayWidgetSpec(
-                id = UUID.randomUUID().toString(),
-                title = title.trim(),
-                prompt = prompt.trim(),
-                interaction = interaction,
-                refresh = refresh,
-                includeDaymark = includeDaymark,
-                includeNotifications = includeNotifications,
-                notificationFilter = resolvedFilter,
-                feeds = feeds.toList(),
-                manualContext = manualContext.trim(),
-                order = existingCount
-            )
-        }
+        return existing.copy(
+            title = title.trim(),
+            prompt = prompt.trim(),
+            interaction = interaction,
+            refresh = refresh,
+            includeDaymark = includeDaymark,
+            includeNotifications = includeNotifications,
+            notificationFilter = resolvedFilter,
+            feeds = feeds.toList(),
+            manualContext = manualContext.trim()
+        )
     }
 
     ModalBottomSheet(
@@ -1173,7 +1098,7 @@ private fun TodayWidgetEditorSheet(
             ) {
                 Glyph(ZenIcon.Sparkle, TodoBlue, 20.dp)
                 Text(
-                    if (existing == null) "New Today widget" else "Edit widget",
+                    "Edit widget",
                     color = TodoText,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1206,7 +1131,7 @@ private fun TodayWidgetEditorSheet(
                         border = BorderStroke(1.dp, Danger.copy(alpha = .45f))
                     ) {
                         Text(
-                            aiProblem ?: "AI is off. Turn it on in Settings › AI to generate and refresh widgets.",
+                            aiProblem ?: "AI is off. Turn it on in Settings › AI to refresh widgets.",
                             color = Danger,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
@@ -1215,85 +1140,24 @@ private fun TodayWidgetEditorSheet(
                     }
                 }
 
-                if (existing == null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EditorSectionHeading("Presets")
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PRESETS.forEach { preset ->
-                                val active = selectedPresetName == preset.name
-                                Surface(
-                                    color = if (active) GlassAccent else TodoCard,
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, if (active) TodoBlue else TodoBorder),
-                                    modifier = Modifier
-                                        .width(188.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable {
-                                            selectedPresetName = preset.name
-                                            title = preset.spec.title
-                                            prompt = preset.spec.prompt
-                                            interaction = preset.spec.interaction
-                                            refresh = preset.spec.refresh
-                                            includeDaymark = preset.spec.includeDaymark
-                                            includeNotifications = preset.spec.includeNotifications
-                                            filterKind = when (preset.spec.notificationFilter) {
-                                                "mail" -> NotificationFilterKind.MAIL
-                                                "messages" -> NotificationFilterKind.MESSAGES
-                                                "all" -> NotificationFilterKind.ALL
-                                                else -> NotificationFilterKind.CUSTOM
-                                            }
-                                            customFilter = ""
-                                            feeds.clear()
-                                            feeds.addAll(preset.spec.feeds)
-                                            manualContext = preset.spec.manualContext
-                                        }
-                                ) {
-                                    Column(Modifier.padding(12.dp)) {
-                                        Text(
-                                            preset.name,
-                                            color = TodoText,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            preset.subtitle,
-                                            color = TodoMuted,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorSectionHeading("Title")
                     EditorTextField(
                         value = title,
                         onValueChange = { title = it },
-                        placeholder = "e.g. Morning Mail Brief",
+                        placeholder = "e.g. Mail Summary",
                         singleLine = true
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorSectionHeading("Goal / Prompt")
+                    EditorSectionHeading("Focus instructions (optional)")
                     EditorTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
-                        placeholder = "Describe what this widget should show and how it should look…",
+                        placeholder = "Optional guidance on what to highlight or filter…",
                         singleLine = false,
-                        minHeightDp = 88
+                        minHeightDp = 76
                     )
                 }
 
@@ -1507,50 +1371,33 @@ private fun TodayWidgetEditorSheet(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (existing != null) {
-                    Button(
-                        onClick = { onSave(buildSpec(), false) },
-                        enabled = canSave,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TodoCardRaised,
-                            contentColor = TodoText,
-                            disabledContainerColor = TodoCardRaised.copy(alpha = .5f),
-                            disabledContentColor = TodoMuted
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Save", fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(
-                        onClick = { onSave(buildSpec(), true) },
-                        enabled = canSave,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TodoBlue,
-                            contentColor = OnAccent,
-                            disabledContainerColor = TodoCardRaised,
-                            disabledContentColor = TodoMuted
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Save & rebuild", fontWeight = FontWeight.SemiBold)
-                    }
-                } else {
-                    Button(
-                        onClick = { onSave(buildSpec(), true) },
-                        enabled = canSave,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TodoBlue,
-                            contentColor = OnAccent,
-                            disabledContainerColor = TodoCardRaised,
-                            disabledContentColor = TodoMuted
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Create & build", fontWeight = FontWeight.SemiBold)
-                    }
+                Button(
+                    onClick = { onSave(buildSpec(), false) },
+                    enabled = canSave,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TodoCardRaised,
+                        contentColor = TodoText,
+                        disabledContainerColor = TodoCardRaised.copy(alpha = .5f),
+                        disabledContentColor = TodoMuted
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = { onSave(buildSpec(), true) },
+                    enabled = canSave,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TodoBlue,
+                        contentColor = OnAccent,
+                        disabledContainerColor = TodoCardRaised,
+                        disabledContentColor = TodoMuted
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Save & refresh", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1590,48 +1437,6 @@ private fun PasteInfoDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = TodoBlue, contentColor = OnAccent)
             ) {
                 Text("Save & update")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = TodoMuted) }
-        }
-    )
-}
-
-@Composable
-private fun RedesignDialog(
-    spec: TodayWidgetSpec,
-    onDismiss: () -> Unit,
-    onApply: (String) -> Unit
-) {
-    var instruction by remember(spec.id) { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = GlassDialog,
-        title = { DialogBlur(); Text("Redesign ${spec.title}", color = TodoText) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Describe how you'd like this widget to look or organize its information.",
-                    color = TodoMuted,
-                    fontSize = 13.sp
-                )
-                EditorTextField(
-                    value = instruction,
-                    onValueChange = { instruction = it },
-                    placeholder = "e.g. Use a compact 2-column stat row and collapsible sections",
-                    singleLine = false,
-                    minHeightDp = 96
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onApply(instruction.trim()) },
-                enabled = instruction.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = TodoBlue, contentColor = OnAccent)
-            ) {
-                Text("Redesign")
             }
         },
         dismissButton = {

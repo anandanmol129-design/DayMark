@@ -551,6 +551,9 @@ internal fun DaymarkApp(
                     editingCardId = note.id; draftColumnId = note.columnId; showComposer = true
                 }
             }
+            WidgetActions.TODAY_OPEN -> {
+                todayActive = true
+            }
         }
         onWidgetRequestHandled()
     }
