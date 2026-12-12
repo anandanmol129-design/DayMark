@@ -232,11 +232,11 @@ internal fun NotesPagesScreen(
         pager = if (columnsMode) pagerState else null,
         pageIds = pages.map { it.id },
         canTurnTo = { it != DEFAULT_SAVED_PAGE_ID }, // saves are links and pictures, not a place for notes
-        // A save only goes to a bin, and the left column of saves sits in the edge zone, so held saves never turn the page.
+        // A save stays in Saved (rearranging, stacking, or dropping on bins), and the left column sits in the edge zone, so held saves never turn the page.
         blockTurn = { drag.card?.columnId in savedColumns || barState.inChipBand(it) },
         onFrame = {
             barState.autoScrollChips(drag)
-            if (drag.hasMoved && !columnsMode && !barState.inChipBand(drag.finger)) {
+            if (drag.hasMoved && !columnsMode && drag.card?.columnId !in savedColumns && !barState.inChipBand(drag.finger)) {
                 pages.filter { it.id != DEFAULT_SAVED_PAGE_ID && (sectionTops[it.id] ?: Float.MAX_VALUE) <= drag.finger.y }
                     .maxByOrNull { sectionTops[it.id] ?: 0f }?.let { drag.enterFolder(it.id) }
             }
@@ -368,7 +368,7 @@ internal fun NotesPagesScreen(
             }
         }
         // A held save is drawn as its tile, a held note/notebook as a compact row.
-        TaskDragLayer(drag, if (isNoteDrag) CompactNoteShape else NoteShape) { note ->
+        TaskDragLayer(drag, if (isNoteDrag) CompactNoteShape else SaveShape) { note ->
             if (note.columnId in savedColumns) {
                 if (note.isNotebook) SavedNotebookTileContent(note, childrenByNotebook[note.id].orEmpty())
                 else SaveTileContent(note)

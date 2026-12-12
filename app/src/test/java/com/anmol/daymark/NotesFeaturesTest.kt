@@ -1,6 +1,9 @@
 package com.anmol.daymark
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotesFeaturesTest {
@@ -100,5 +103,140 @@ class NotesFeaturesTest {
 
         // Deadzone suppresses sub-pixel jitter.
         assertEquals(0f, calculateNoteBringIntoViewDelta(23.5f, 30f, 600f, 100f, 24f, 50, 500), 0.01f)
+    }
+
+    @Test
+    fun reorderCardsForDragMovesDraggedCardToActiveSlot() {
+        val cards = listOf(note(id = "a"), note(id = "b"), note(id = "c"), note(id = "d"))
+        assertEquals(listOf("b", "c", "a", "d"), reorderCardsForDrag(cards, "a", 2).map { it.id })
+        assertEquals(listOf("d", "a", "b", "c"), reorderCardsForDrag(cards, "d", 0).map { it.id })
+        assertEquals(listOf("a", "b", "c", "d"), reorderCardsForDrag(cards, null, 2).map { it.id })
+        assertEquals(listOf("b", "c", "d", "a"), reorderCardsForDrag(cards, "a", 99).map { it.id })
+    }
+
+    @Test
+    fun resolveGridDragTargetDistinguishesCenterStackFromEdgeReorderAndBoundaries() {
+        // 2-column grid: dragged "a" is currently at slot 0; siblings are b(top-right), c(mid-left), d(mid-right).
+        val siblings = listOf("b", "c", "d")
+        val bounds = mapOf(
+            "b" to Rect(220f, 100f, 400f, 260f),
+            "c" to Rect(20f, 280f, 200f, 520f),
+            "d" to Rect(220f, 280f, 400f, 380f)
+        )
+
+        // Finger in inner center of b -> Stack on b.
+        val centerHit = resolveGridDragTarget(
+            finger = Offset(310f, 180f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = true,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Stack("b"), centerHit)
+
+        // Finger in left edge margin of b (entering for first time) -> non-immediate Reorder to slot 1.
+        val edgeEnter = resolveGridDragTarget(
+            finger = Offset(230f, 180f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = true,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Reorder("b", newSlot = 1, immediate = false), edgeEnter)
+
+        // Finger exiting b's center into its right edge -> immediate Reorder to slot 1.
+        val edgeExit = resolveGridDragTarget(
+            finger = Offset(390f, 180f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = true,
+            lastStackTargetId = "b",
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Reorder("b", newSlot = 1, immediate = true), edgeExit)
+
+        // Non-stackable (e.g. dragging a notebook) -> immediate Reorder even in the center.
+        val notebookCenter = resolveGridDragTarget(
+            finger = Offset(310f, 180f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { false },
+            allowStack = true,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Reorder("b", newSlot = 1, immediate = true), notebookCenter)
+
+        // While auto-scrolling -> never stacks, immediate Reorder.
+        val whileScrolling = resolveGridDragTarget(
+            finger = Offset(310f, 180f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = false,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Reorder("b", newSlot = 1, immediate = true), whileScrolling)
+
+        // Dragging into open space below shorter right column (d ends at 380, c extends to 520) -> Boundary at end.
+        val shorterColBottom = resolveGridDragTarget(
+            finger = Offset(310f, 460f),
+            siblings = siblings,
+            currentSlot = 0,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = true,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Boundary(3), shorterColBottom)
+
+        // Dragging above all visible items -> Boundary at 0.
+        val aboveAll = resolveGridDragTarget(
+            finger = Offset(100f, 50f),
+            siblings = siblings,
+            currentSlot = 2,
+            rowBounds = bounds,
+            canStackWith = { true },
+            allowStack = true,
+            lastStackTargetId = null,
+            maxStackInsetPx = 44f
+        )
+        assertEquals(GridDragHit.Boundary(0), aboveAll)
+    }
+
+    @Test
+    fun dragEdgeScrollPushScrollsNearTopAndBottomAndRespectsBinsAndChips() {
+        // Middle of viewport -> no scroll.
+        assertEquals(0f, dragEdgeScrollPush(500f, 100f, 900f, 88f, 120f, overBin = false, overChip = false), 0.001f)
+
+        // Near top edge -> negative push (scroll up).
+        val up = dragEdgeScrollPush(144f, 100f, 900f, 88f, 120f, overBin = false, overChip = false)
+        assertEquals(-0.5f, up, 0.01f)
+
+        // Above top edge -> clamped to -1f.
+        assertEquals(-1f, dragEdgeScrollPush(40f, 100f, 900f, 88f, 120f, overBin = false, overChip = false), 0.001f)
+
+        // Over a folder chip -> suppressed at top.
+        assertEquals(0f, dragEdgeScrollPush(40f, 100f, 900f, 88f, 120f, overBin = false, overChip = true), 0.001f)
+
+        // Near bottom edge -> positive push (scroll down).
+        val down = dragEdgeScrollPush(840f, 100f, 900f, 88f, 120f, overBin = false, overChip = false)
+        assertEquals(0.5f, down, 0.01f)
+
+        // Over a bin -> suppressed at bottom.
+        assertEquals(0f, dragEdgeScrollPush(880f, 100f, 900f, 88f, 120f, overBin = true, overChip = false), 0.001f)
+        assertTrue(down > 0f && up < 0f)
     }
 }

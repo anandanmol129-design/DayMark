@@ -18,7 +18,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +33,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,7 +67,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
@@ -74,6 +79,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -142,12 +148,18 @@ internal class TaskDragState(private val scope: CoroutineScope) {
 
     /** Each folder's open cards, top to bottom, as last shown; written by the folders themselves. */
     val folderOrders = mutableStateMapOf<String, List<String>>()
-    /** Scrollable list of each folder, with its bounds; the one holding the slot scrolls near its ends. */
-    val scrollAreas = HashMap<String, Pair<LazyListState, Rect>>()
-    /** Bounds of each visible sibling row, used for drag-to-stack targeting. */
+    /** Scrollable list or grid of each folder, with its bounds; the one holding the slot scrolls near its ends. */
+    val scrollAreas = HashMap<String, Pair<ScrollableState, Rect>>()
+    /** Bounds of each visible sibling row, used for drag-to-stack and grid-reorder targeting. */
     val rowBounds = HashMap<String, Rect>()
     /** Row id currently hovered for stacking (e.g. stacking notes into a notebook). */
     var stackTargetId by mutableStateOf<String?>(null); private set
+    /** True when dragging inside a 2D grid (e.g. SavedGrid) where items live-reorder in place instead of using DropSlot. */
+    var gridReorder by mutableStateOf(false); private set
+    /** True while edge auto-scrolling actually moved the list/grid on the latest frame. */
+    var isAutoScrolling = false
+    /** Maximum inset on each side for a grid tile's inner stack target zone. */
+    var gridMaxInsetPx = 0f
     /** The held card's own folder, and the folder whose slot is open (a different one after paging at the screen edge). */
     var homePage: String? = null; private set
     var slotPage by mutableStateOf<String?>(null); private set
@@ -155,13 +167,21 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     var switched = false; private set
     /** The other open cards in [slotPage], top to bottom (empty for one that isn't reordered, like a completed task). */
     val siblings: List<String> get() = if (originSlot < 0) emptyList() else folderOrders[slotPage]?.filter { it != card?.id }.orEmpty()
-    /** The open slot among [siblings] (0 = above the first), or -1 while over a chip or a bin. */
+    /** The open slot among [siblings] (0 = above the first), or -1 while over a chip, stack target, or bin. */
     var slot by mutableIntStateOf(-1); private set
     var originSlot = -1; private set
     private var lastSlot = -1
-    /** Live vertical centre of each open row, and the live top of the open slot; reported by the rows themselves. */
+    /** Current slot if active, otherwise the last valid slot (keeps grid placeholders steady while hovering bins or stack targets). */
+    val activeSlot: Int get() = if (slot >= 0) slot else lastSlot
+    /** Live vertical centre of each open row, and the live top/origin of the open slot; reported by the rows themselves. */
     val rowCenters = HashMap<String, Float>()
     var slotTop = 0f
+    var slotOrigin = Offset.Zero
+    private var lastGridSwapId: String? = null
+    private var lastGridSwapTime = 0L
+    private var lastStackTargetId: String? = null
+    private var gridEdgeCandidateId: String? = null
+    private var gridEdgeSince = 0L
 
     val holding get() = card != null && !released
     val reorderable get() = originSlot >= 0
@@ -182,7 +202,15 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     var onTargetEnter: () -> Unit = {}
     var onLand: () -> Unit = {}
 
-    fun pickUp(card: BoardCard, rowTopLeft: Offset, rowSize: IntSize, fingerInRow: Offset, folderId: String, folderOrder: List<String>?) {
+    fun pickUp(
+        card: BoardCard,
+        rowTopLeft: Offset,
+        rowSize: IntSize,
+        fingerInRow: Offset,
+        folderId: String,
+        folderOrder: List<String>?,
+        gridMode: Boolean = false
+    ) {
         if (this.card != null) return // the last one is still settling
         pickupFlyJob?.cancel()
         pickupFlyJob = null
@@ -192,10 +220,12 @@ internal class TaskDragState(private val scope: CoroutineScope) {
         pickupFinger = finger
         size = rowSize
         tilt = 0f; released = false; hasMoved = false; hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null
+        isAutoScrolling = false; lastGridSwapId = null; lastGridSwapTime = 0L; lastStackTargetId = null; gridEdgeCandidateId = null; gridEdgeSince = 0L
         originSlot = folderOrder?.indexOf(card.id) ?: -1
+        gridReorder = gridMode && originSlot >= 0
         homePage = folderId; slotPage = folderId; switched = false
         if (folderOrder != null) folderOrders[folderId] = folderOrder
-        slot = originSlot; lastSlot = originSlot; slotTop = rowTopLeft.y
+        slot = originSlot; lastSlot = originSlot; slotTop = rowTopLeft.y; slotOrigin = rowTopLeft
         if (compactDragHeightPx > 0f && rowSize.height > compactDragHeightPx * 1.15f) {
             val targetTop = finger.y - grab.y
             val startTop = if (screenBounds != Rect.Zero) rowTopLeft.y.coerceAtLeast(screenBounds.top) else rowTopLeft.y
@@ -235,17 +265,22 @@ internal class TaskDragState(private val scope: CoroutineScope) {
      * Moves the slot past a neighbour once the block's centre crosses that neighbour's (live) centre. The slot sits
      * between rows d-1 and d, so it only moves on when the block leaves it: no flicker at the edges.
      */
-    fun updateSlot() {
+    fun updateSlot(now: Long = System.currentTimeMillis()) {
         if (!holding || !hasMoved) return
         if (hoverPage != null || overBin) {
             stackTargetId = null
+            gridEdgeCandidateId = null
             if (reorderable) slot = -1
+            return
+        }
+        if (gridReorder) {
+            updateGridSlot(now)
             return
         }
         val heldCard = card
         val stackCandidates = if (reorderable) siblings else folderOrders[slotPage]?.filter { it != heldCard?.id }.orEmpty()
         val yInset = if (reorderable) 0.24f else 0.12f
-        val stackCandidate = if (heldCard != null) {
+        val stackCandidate = if (heldCard != null && !isAutoScrolling) {
             stackCandidates.firstOrNull { id ->
                 if (!canStack(heldCard, id)) return@firstOrNull false
                 val r = rowBounds[id] ?: return@firstOrNull false
@@ -277,6 +312,83 @@ internal class TaskDragState(private val scope: CoroutineScope) {
         slot = d; lastSlot = d
     }
 
+    private fun updateGridSlot(now: Long) {
+        val heldCard = card ?: return
+        val currentSlot = if (slot >= 0) slot else lastSlot
+        val hit = resolveGridDragTarget(
+            finger = finger,
+            siblings = siblings,
+            currentSlot = currentSlot,
+            rowBounds = rowBounds,
+            canStackWith = { id -> canStack(heldCard, id) },
+            allowStack = !isAutoScrolling,
+            lastStackTargetId = lastStackTargetId,
+            maxStackInsetPx = gridMaxInsetPx
+        )
+        when (hit) {
+            is GridDragHit.Stack -> {
+                if (hit.targetId != stackTargetId) onTargetEnter()
+                stackTargetId = hit.targetId
+                lastStackTargetId = hit.targetId
+                gridEdgeCandidateId = null
+                slot = -1
+            }
+            is GridDragHit.Reorder -> {
+                stackTargetId = null
+                if (hit.targetId == lastGridSwapId && now - lastGridSwapTime < GRID_SWAP_COOLDOWN_MS) {
+                    if (slot < 0) slot = currentSlot
+                    return
+                }
+                if (!hit.immediate) {
+                    if (gridEdgeCandidateId != hit.targetId) {
+                        gridEdgeCandidateId = hit.targetId
+                        gridEdgeSince = now
+                        if (slot < 0) slot = currentSlot
+                        return
+                    }
+                    if (now - gridEdgeSince < GRID_EDGE_DWELL_MS) {
+                        if (slot < 0) slot = currentSlot
+                        return
+                    }
+                }
+                gridEdgeCandidateId = null
+                if (hit.newSlot != currentSlot) {
+                    onSlotChange()
+                    slot = hit.newSlot
+                    lastSlot = hit.newSlot
+                    lastGridSwapId = hit.targetId
+                    lastGridSwapTime = now
+                    if (lastStackTargetId == hit.targetId) lastStackTargetId = null
+                } else if (slot < 0) {
+                    slot = currentSlot
+                }
+            }
+            is GridDragHit.Boundary -> {
+                stackTargetId = null
+                gridEdgeCandidateId = null
+                if (now - lastGridSwapTime < GRID_SWAP_COOLDOWN_MS) {
+                    if (slot < 0) slot = currentSlot
+                    return
+                }
+                if (hit.newSlot != currentSlot) {
+                    onSlotChange()
+                    slot = hit.newSlot
+                    lastSlot = hit.newSlot
+                    lastGridSwapId = null
+                    lastGridSwapTime = now
+                    lastStackTargetId = null
+                } else if (slot < 0) {
+                    slot = currentSlot
+                }
+            }
+            GridDragHit.None -> {
+                stackTargetId = null
+                gridEdgeCandidateId = null
+                if (slot < 0) slot = currentSlot
+            }
+        }
+    }
+
     fun drop(cancelled: Boolean = false) {
         val c = card ?: return
         if (released) return
@@ -284,12 +396,12 @@ internal class TaskDragState(private val scope: CoroutineScope) {
         pickupFlyJob = null
         if (cancelled) {
             hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null
-            if (reorderable) { slotPage = homePage; slot = originSlot }
+            if (reorderable) { slotPage = homePage; slot = originSlot; lastSlot = originSlot }
         }
         val stackId = stackTargetId
         if (reorderable && slot < 0 && stackId == null) slot = lastSlot
         released = true
-        edgeSide = 0; edgeDwell = 0f
+        edgeSide = 0; edgeDwell = 0f; isAutoScrolling = false
         val target = when {
             overTrash -> { onTrash(c); trashBounds.center }
             overExtra != null -> overExtra!!.let { bin -> bin.onDrop(c); bin.bounds.center }
@@ -301,7 +413,7 @@ internal class TaskDragState(private val scope: CoroutineScope) {
             if (target == null) {
                 // Magnetic landing: the slot pulls the block in (slow, then quicker), it overshoots a touch, and
                 // clicks into place with a small squash.
-                val dest = Offset(home.x, if (reorderable) slotTop else home.y) - from
+                val dest = (if (reorderable) (if (gridReorder) slotOrigin else Offset(home.x, slotTop)) else home) - from
                 val pull = dest - fly.value
                 val len = pull.getDistance().coerceAtLeast(1f)
                 val overshoot = pull / len * minOf(len * .08f, 18f)
@@ -322,6 +434,7 @@ internal class TaskDragState(private val scope: CoroutineScope) {
                 fly.animateTo(target - finger, tween(240, easing = MagnetPull))
             }
             card = null; hoverPage = null; overTrash = false; overExtra = null; stackTargetId = null; released = false; hasMoved = false; tilt = 0f
+            gridReorder = false; isAutoScrolling = false; lastGridSwapId = null; lastGridSwapTime = 0L; lastStackTargetId = null; gridEdgeCandidateId = null; gridEdgeSince = 0L
             allowTrash = true
             slot = -1; originSlot = -1; lastSlot = -1; rowCenters.clear(); rowBounds.clear(); homePage = null; slotPage = null; switched = false
             fly.snapTo(Offset.Zero); lift.snapTo(1f); shrink.snapTo(1f)
@@ -334,9 +447,127 @@ internal class TaskDragState(private val scope: CoroutineScope) {
     }
 }
 
+private const val GRID_EDGE_DWELL_MS = 130L
+private const val GRID_SWAP_COOLDOWN_MS = 260L
+
+internal sealed interface GridDragHit {
+    data class Stack(val targetId: String) : GridDragHit
+    data class Reorder(val targetId: String, val newSlot: Int, val immediate: Boolean) : GridDragHit
+    data class Boundary(val newSlot: Int) : GridDragHit
+    data object None : GridDragHit
+}
+
+/**
+ * Decides what a dragged card in a 2D staggered grid is targeting at [finger]:
+ * - Inner central zone of a stackable sibling -> [GridDragHit.Stack]
+ * - Outer margin of a stackable sibling (or anywhere on a non-stackable sibling / while scrolling) -> [GridDragHit.Reorder]
+ * - Above top-most visible sibling, or below bottom-most sibling (overall or in the same column) -> [GridDragHit.Boundary]
+ */
+internal fun resolveGridDragTarget(
+    finger: Offset,
+    siblings: List<String>,
+    currentSlot: Int,
+    rowBounds: Map<String, Rect>,
+    canStackWith: (String) -> Boolean,
+    allowStack: Boolean,
+    lastStackTargetId: String?,
+    maxStackInsetPx: Float
+): GridDragHit {
+    if (siblings.isEmpty()) return GridDragHit.None
+
+    for (siblingIndex in siblings.indices) {
+        val id = siblings[siblingIndex]
+        val r = rowBounds[id] ?: continue
+        if (r.width <= 0f || r.height <= 0f) continue
+        if (finger.x !in r.left..r.right || finger.y !in r.top..r.bottom) continue
+
+        val stackable = canStackWith(id)
+        if (stackable && allowStack) {
+            val xInset = (r.width * 0.22f).coerceAtMost(maxStackInsetPx.takeIf { it > 0f } ?: Float.MAX_VALUE)
+            val yInset = (r.height * 0.22f).coerceAtMost(maxStackInsetPx.takeIf { it > 0f } ?: Float.MAX_VALUE)
+            if (finger.x in (r.left + xInset)..(r.right - xInset) &&
+                finger.y in (r.top + yInset)..(r.bottom - yInset)
+            ) {
+                return GridDragHit.Stack(id)
+            }
+        }
+        val displayIndex = if (siblingIndex < currentSlot) siblingIndex else siblingIndex + 1
+        val immediate = !stackable || !allowStack || id == lastStackTargetId
+        return GridDragHit.Reorder(id, displayIndex, immediate)
+    }
+
+    var minTop = Float.MAX_VALUE
+    var firstVisibleIndex = -1
+    var maxBottom = -Float.MAX_VALUE
+    var lastVisibleIndex = -1
+    var colMaxBottom = -Float.MAX_VALUE
+    var colLastIndex = -1
+    for (siblingIndex in siblings.indices) {
+        val r = rowBounds[siblings[siblingIndex]] ?: continue
+        if (r.width <= 0f || r.height <= 0f) continue
+        if (r.top < minTop) {
+            minTop = r.top
+            firstVisibleIndex = siblingIndex
+        }
+        if (r.bottom > maxBottom) {
+            maxBottom = r.bottom
+            lastVisibleIndex = siblingIndex
+        }
+        if (finger.x in r.left..r.right && r.bottom > colMaxBottom) {
+            colMaxBottom = r.bottom
+            colLastIndex = siblingIndex
+        }
+    }
+    if (firstVisibleIndex >= 0 && finger.y < minTop) {
+        return GridDragHit.Boundary(firstVisibleIndex.coerceIn(0, siblings.size))
+    }
+    if (lastVisibleIndex >= 0 && finger.y > maxBottom) {
+        return GridDragHit.Boundary((lastVisibleIndex + 1).coerceIn(0, siblings.size))
+    }
+    if (colLastIndex >= 0 && finger.y > colMaxBottom) {
+        return GridDragHit.Boundary((colLastIndex + 1).coerceIn(0, siblings.size))
+    }
+    return GridDragHit.None
+}
+
+/**
+ * Returns the live display order for a 2D grid while [draggedId] is being carried at [activeSlot].
+ */
+internal fun reorderCardsForDrag(cards: List<BoardCard>, draggedId: String?, activeSlot: Int): List<BoardCard> {
+    if (draggedId == null || activeSlot < 0) return cards
+    val dragged = cards.firstOrNull { it.id == draggedId } ?: return cards
+    val others = cards.filter { it.id != draggedId }
+    val targetIndex = activeSlot.coerceIn(0, others.size)
+    return ArrayList<BoardCard>(cards.size).apply {
+        addAll(others.subList(0, targetIndex))
+        add(dragged)
+        addAll(others.subList(targetIndex, others.size))
+    }
+}
+
+/**
+ * Computes normalized edge auto-scroll push in [-1, 1] when a dragged card nears the top or bottom of a scroll area.
+ */
+internal fun dragEdgeScrollPush(
+    fingerY: Float,
+    areaTop: Float,
+    areaBottom: Float,
+    topEdgePx: Float,
+    bottomEdgePx: Float,
+    overBin: Boolean,
+    overChip: Boolean
+): Float = when {
+    !overChip && topEdgePx > 0f && fingerY < areaTop + topEdgePx ->
+        -((areaTop + topEdgePx - fingerY) / topEdgePx).coerceIn(0f, 1f)
+    !overBin && bottomEdgePx > 0f && fingerY > areaBottom - bottomEdgePx ->
+        ((fingerY - (areaBottom - bottomEdgePx)) / bottomEdgePx).coerceIn(0f, 1f)
+    else -> 0f
+}
+
 /**
  * Makes a row draggable: tap runs [onClick]; hold lifts it into [drag]. While lifted the row folds to no height (the
- * slot stands in for it) but stays composed and placed, pinned in its lazy list, so the drag keeps tracking.
+ * slot stands in for it) unless [gridMode] is true, in which case it keeps its size as an in-place grid placeholder.
+ * It stays composed and placed, pinned in its lazy list/grid, so the drag keeps tracking even while scrolling.
  * [folderOrder] is its folder's top-to-bottom order, or null when it can't be reordered (it can still be dropped on a
  * chip or bin). [report] is false for a copy that isn't on screen (the habits' other month/year page).
  */
@@ -344,7 +575,8 @@ internal class TaskDragState(private val scope: CoroutineScope) {
 @Composable
 internal fun Modifier.dragRow(
     drag: TaskDragState, card: BoardCard, folderId: String, folderOrder: List<String>?,
-    shape: Shape? = null, report: Boolean = true, onClick: () -> Unit
+    shape: Shape? = null, report: Boolean = true, gridMode: Boolean = false,
+    canDrag: (Offset) -> Boolean = { true }, onClick: () -> Unit
 ): Modifier {
     val haptics = LocalHapticFeedback.current
     val bounds = remember { arrayOf(Offset.Zero, Offset.Zero) } // top-left in root, size
@@ -355,11 +587,18 @@ internal fun Modifier.dragRow(
     val latestCard = rememberUpdatedState(card)
     val latestFolder = rememberUpdatedState(folderId)
     val latestOrder = rememberUpdatedState(folderOrder)
+    val latestGridMode = rememberUpdatedState(gridMode)
+    val latestCanDrag = rememberUpdatedState(canDrag)
     return this
-        .layout { m, c -> val p = m.measure(c); layout(p.width, if (lifted && drag.reorderable) 0 else p.height) { p.place(0, 0) } }
+        .layout { m, c ->
+            val p = m.measure(c)
+            layout(p.width, if (lifted && drag.reorderable && !drag.gridReorder) 0 else p.height) { p.place(0, 0) }
+        }
         .onGloballyPositioned {
             bounds[0] = it.positionInRoot(); bounds[1] = Offset(it.size.width.toFloat(), it.size.height.toFloat())
-            if (report && !lifted) {
+            if (lifted && drag.gridReorder) {
+                drag.slotOrigin = bounds[0]
+            } else if (report && !lifted) {
                 if (folderOrder != null) drag.rowCenters[card.id] = bounds[0].y + it.size.height / 2f
                 drag.rowBounds[card.id] = it.boundsInRoot()
             }
@@ -371,21 +610,46 @@ internal fun Modifier.dragRow(
         // detector sees the press first (the click consumes it, which the long-press wait would treat as a cancel).
         .combinedClickable(hapticFeedbackEnabled = false, onLongClick = {}, onClick = onClick)
         .pointerInput(card.id) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = { at ->
+            awaitEachGesture {
+                var started = false
+                try {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // Respect children that already claimed the press (e.g. HoldToStart) and any excluded hit region.
+                    if (down.isConsumed || !latestCanDrag.value(bounds[0] + down.position)) return@awaitEachGesture
+                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    started = true
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    drag.pickUp(latestCard.value, bounds[0], IntSize(bounds[1].x.toInt(), bounds[1].y.toInt()), at, latestFolder.value, latestOrder.value)
-                },
-                onDrag = { change, amount -> change.consume(); drag.moveBy(amount) },
-                onDragEnd = { drag.drop() },
-                onDragCancel = { drag.drop(cancelled = true) }
-            )
+                    drag.pickUp(
+                        latestCard.value,
+                        bounds[0],
+                        IntSize(bounds[1].x.toInt(), bounds[1].y.toInt()),
+                        longPress.position,
+                        latestFolder.value,
+                        latestOrder.value,
+                        gridMode = latestGridMode.value
+                    )
+                    val completed = drag(longPress.id) { change ->
+                        val delta = change.positionChange()
+                        change.consume()
+                        drag.moveBy(delta)
+                    }
+                    if (completed) {
+                        currentEvent.changes.forEach { if (it.changedToUp()) it.consume() }
+                        drag.drop()
+                    } else {
+                        drag.drop(cancelled = true)
+                    }
+                } catch (c: CancellationException) {
+                    if (started) drag.drop(cancelled = true)
+                    throw c
+                }
+            }
         }
 }
 
-/** Registers a folder's scrolling list, so it scrolls when a held card nears its top or bottom. */
+/** Registers a folder's scrolling list or grid, so it scrolls when a held card nears its top or bottom. */
 @Composable
-internal fun Modifier.dragScrollArea(drag: TaskDragState, folderId: String, state: LazyListState): Modifier {
+internal fun Modifier.dragScrollArea(drag: TaskDragState, folderId: String, state: ScrollableState): Modifier {
     DisposableEffect(folderId, state) { onDispose { if (drag.scrollAreas[folderId]?.first === state) drag.scrollAreas.remove(folderId) } }
     return onGloballyPositioned { drag.scrollAreas[folderId] = state to it.boundsInRoot() }
 }
@@ -409,16 +673,19 @@ internal fun DragEffects(
     val scope = rememberCoroutineScope()
     // About 2 cm in from each side (160 dp to the inch), so the thumb needn't reach the edge (curved screens included).
     val turnEdgePx = with(density) { 126.dp.toPx() }
-    val scrollEdgePx = with(density) { 80.dp.toPx() }
+    val topScrollEdgePx = with(density) { 88.dp.toPx() }
+    val bottomScrollEdgePx = with(density) { 120.dp.toPx() }
+    val scrollSpeedPxPerMs = with(density) { 420.dp.toPx() } / 1000f
     drag.compactPx = with(density) { 200.dp.toPx() }
     drag.binPadPx = with(density) { 14.dp.toPx() }
     drag.moveSlopPx = with(density) { 10.dp.toPx() }
+    drag.gridMaxInsetPx = with(density) { 44.dp.toPx() }
     val ids = rememberUpdatedState(pageIds)
     val canTurn = rememberUpdatedState(canTurnTo)
     val block = rememberUpdatedState(blockTurn)
     val frame = rememberUpdatedState(onFrame)
     LaunchedEffect(drag.holding) {
-        drag.edgeDwell = 0f; drag.edgeSide = 0
+        drag.edgeDwell = 0f; drag.edgeSide = 0; drag.isAutoScrolling = false
         if (!drag.holding) return@LaunchedEffect
         var lastTurn = 0L
         var lastTick = System.currentTimeMillis()
@@ -445,20 +712,27 @@ internal fun DragEffects(
                     scope.launch { pager.animateScrollToPage(target, animationSpec = PageSpring) }
                 }
             } else { drag.edgeDwell = (drag.edgeDwell - dt / 200f).coerceAtLeast(0f); if (drag.edgeDwell == 0f) drag.edgeSide = side }
-            // Near the top or bottom of the slot's list, the list scrolls, faster the closer the finger gets.
+            // Near the top or bottom of the slot's list/grid, it scrolls faster the closer the finger gets.
+            var scrolled = 0f
             if (drag.hasMoved) {
+                val bottomEdge = if (drag.allowTrash || drag.extraBins.isNotEmpty()) bottomScrollEdgePx else topScrollEdgePx
                 drag.scrollAreas[drag.slotPage]?.let { (state, area) ->
-                    val push = when {
-                        f.y < area.top + scrollEdgePx -> -((area.top + scrollEdgePx - f.y) / scrollEdgePx).coerceIn(0f, 1f)
-                        f.y > area.bottom - scrollEdgePx && !drag.overBin -> ((f.y - (area.bottom - scrollEdgePx)) / scrollEdgePx).coerceIn(0f, 1f)
-                        else -> 0f
-                    }
-                    if (push != 0f) state.scrollBy(push * dt * .9f)
+                    val push = dragEdgeScrollPush(
+                        fingerY = f.y,
+                        areaTop = area.top,
+                        areaBottom = area.bottom,
+                        topEdgePx = topScrollEdgePx,
+                        bottomEdgePx = bottomEdge,
+                        overBin = drag.overBin,
+                        overChip = drag.hoverPage != null
+                    )
+                    if (push != 0f) scrolled = state.scrollBy(push * dt * scrollSpeedPxPerMs)
                 }
             }
+            drag.isAutoScrolling = abs(scrolled) > 0.5f
             frame.value()
             drag.tilt *= .86f
-            drag.updateSlot() // rows glide as the slot moves and the list scrolls, so re-check against where they are now
+            drag.updateSlot(now) // rows glide as the slot moves and the list scrolls, so re-check against where they are now
             delay(16)
         }
     }

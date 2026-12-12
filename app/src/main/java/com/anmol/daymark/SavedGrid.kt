@@ -20,10 +20,17 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -83,7 +90,8 @@ internal fun rememberSavedBitmap(path: String): ImageBitmap? {
 
 /**
  * Two-column masonry of saved images, links and snippets. Tap a save to open it (a bare picture opens full screen);
- * hold one to lift it, then drop it on the trash, share or Private bins, just like a note.
+ * hold one to lift it, move it to rearrange the grid (others slide out of the way), hold over another card's center
+ * to stack into a notebook, drag near the top or bottom to scroll, or drop on the share, pin, Private or trash bins.
  */
 @Composable
 internal fun SavedGrid(
@@ -96,18 +104,56 @@ internal fun SavedGrid(
     modifier: Modifier
 ) {
     var viewing by remember { mutableStateOf<BoardCard?>(null) }
+    val gridState = rememberLazyStaggeredGridState()
+    val folderOrder = remember(saves) { saves.map { it.id } }
+    val gridDraggingHere = drag.card != null && drag.gridReorder && drag.slotPage == folderId
+    val displaySaves = remember(saves, drag.card?.id, drag.activeSlot, gridDraggingHere) {
+        if (gridDraggingHere) reorderCardsForDrag(saves, drag.card?.id, drag.activeSlot) else saves
+    }
+    val slotOutline = veil(.32f)
+    val slotWash = veil(.05f)
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
-        modifier = modifier,
+        state = gridState,
+        modifier = modifier.dragScrollArea(drag, folderId, gridState),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
         verticalItemSpacing = 10.dp,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(saves, key = { it.id }) { save ->
-            Box(Modifier.animateItem()) {
+        items(displaySaves, key = { it.id }) { save ->
+            val lifted = drag.card?.id == save.id
+            val showSlotOutline = lifted && drag.gridReorder && drag.slot >= 0 && !drag.overBin && drag.stackTargetId == null
+            Box(
+                Modifier
+                    .animateItem()
+                    .drawBehind {
+                        if (!showSlotOutline) return@drawBehind
+                        val inset = 3.dp.toPx()
+                        val r = CornerRadius(18.dp.toPx())
+                        val box = Size(size.width - inset * 2, size.height - inset * 2)
+                        if (box.width <= 0f || box.height <= 0f) return@drawBehind
+                        drawRoundRect(slotWash, Offset(inset, inset), box, r)
+                        drawRoundRect(
+                            slotOutline,
+                            Offset(inset, inset),
+                            box,
+                            r,
+                            style = Stroke(
+                                1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
+                            )
+                        )
+                    }
+            ) {
                 val isTarget = drag.stackTargetId == save.id
-                // Saves keep their date order, so a lifted one isn't reordered (null order): it only goes to a bin or stacks onto another save/notebook.
-                val rowModifier = Modifier.dragRow(drag, save, folderId, null, SaveShape) {
+                val rowModifier = Modifier.dragRow(
+                    drag = drag,
+                    card = save,
+                    folderId = folderId,
+                    folderOrder = folderOrder,
+                    shape = SaveShape,
+                    gridMode = true
+                ) {
                     when {
                         save.isNotebook -> onOpenNotebook(save)
                         save.title.isBlank() && save.details.isBlank() && save.link.isBlank() && save.imagePath.isNotBlank() -> viewing = save

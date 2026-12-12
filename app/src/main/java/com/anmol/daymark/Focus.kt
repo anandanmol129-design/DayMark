@@ -541,6 +541,7 @@ internal fun FocusPage(
                 items(orderedTrackers, key = { it.id }) { tracker ->
                     val open = tracker.id in expanded
                     val trackerRunning = run?.trackerId == tracker.id && !run.isBreak
+                    var startButtonBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                     // No placement spring: the stack's own height animates, and the cards below must follow it exactly.
                     Column(Modifier.animateItem(placementSpec = null).padding(horizontal = 14.dp)) {
                         if (shrinking && drag.reorderable && tracker.id != drag.card?.id) {
@@ -549,7 +550,10 @@ internal fun FocusPage(
                         }
                         Box(
                             Modifier.padding(vertical = if (shrinking) 4.dp else 8.dp)
-                                .dragRow(drag, tracker, FocusFolder, order, FocusCardShape) {
+                                .dragRow(
+                                    drag, tracker, FocusFolder, order, FocusCardShape,
+                                    canDrag = { at -> startButtonBounds?.contains(at) != true }
+                                ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                     expanded = if (open) expanded - tracker.id else expanded + tracker.id
                                 }
@@ -568,7 +572,8 @@ internal fun FocusPage(
                                 TrackerStack(
                                     tracker, today, open, running = trackerRunning, busy = run != null,
                                     onStart = { onStart(tracker, focusMinutes(tracker)) },
-                                    onSetMinutes = { onSetMinutes(tracker, it) }
+                                    onSetMinutes = { onSetMinutes(tracker, it) },
+                                    onStartBounds = { startButtonBounds = it }
                                 )
                             }
                         }
@@ -627,7 +632,7 @@ private const val STACK_HISTORY = 20
 @Composable
 private fun TrackerStack(
     tracker: BoardCard, today: Long, expanded: Boolean, running: Boolean, busy: Boolean,
-    onStart: () -> Unit, onSetMinutes: (Int) -> Unit
+    onStart: () -> Unit, onSetMinutes: (Int) -> Unit, onStartBounds: (androidx.compose.ui.geometry.Rect) -> Unit
 ) {
     val history = remember(tracker.sessions) { tracker.sessions.asReversed().take(STACK_HISTORY) }
     val progress = remember { androidx.compose.animation.core.Animatable(if (expanded) 1f else 0f) }
@@ -638,7 +643,7 @@ private fun TrackerStack(
     StackLayout(
         progress = { progress.value },
         top = {
-            TrackerCard(tracker, today, running, busy, expanded, onStart, onSetMinutes)
+            TrackerCard(tracker, today, running, busy, expanded, onStart, onSetMinutes, onStartBounds)
         },
         count = if (history.isEmpty()) 1 else history.size,
         item = { i ->
@@ -713,7 +718,7 @@ private fun StackLayout(progress: () -> Float, top: @Composable () -> Unit, coun
 @Composable
 private fun TrackerCard(
     tracker: BoardCard, today: Long, running: Boolean, busy: Boolean, expanded: Boolean,
-    onStart: () -> Unit, onSetMinutes: (Int) -> Unit
+    onStart: () -> Unit, onSetMinutes: (Int) -> Unit, onStartBounds: (androidx.compose.ui.geometry.Rect) -> Unit
 ) {
     val context = LocalContext.current
     val color = habitColor(tracker)
@@ -756,7 +761,7 @@ private fun TrackerCard(
                 Glyph(ZenIcon.ChevronDown, TodoMuted, 18.dp, Modifier.padding(start = 8.dp).graphicsLayer { rotationZ = turn })
             }
             Spacer(Modifier.height(12.dp))
-            HoldToStart(color, minutes, running, busy, onStart)
+            HoldToStart(color, minutes, running, busy, onStart, onStartBounds)
         }
     }
 }
@@ -847,7 +852,10 @@ private fun LockGlyph(locked: Boolean, tint: Color, size: Dp) {
  * starts and full screen grows out of the pill.
  */
 @Composable
-private fun HoldToStart(color: Color, minutes: Int, running: Boolean, busy: Boolean, onStart: () -> Unit) {
+private fun HoldToStart(
+    color: Color, minutes: Int, running: Boolean, busy: Boolean,
+    onStart: () -> Unit, onStartBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {}
+) {
     val haptics = LocalHapticFeedback.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val fill = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -858,7 +866,11 @@ private fun HoldToStart(color: Color, minutes: Int, running: Boolean, busy: Bool
     val seconds = (HOLD_TO_START_MS / 1000f * (1f - fill.value)).let { kotlin.math.ceil(it).toInt() }
     Box(
         Modifier.fillMaxWidth().height(58.dp)
-            .onGloballyPositioned { bounds = it.boundsInRoot() }
+            .onGloballyPositioned {
+                val rect = it.boundsInRoot()
+                bounds = rect
+                onStartBounds(rect)
+            }
             .clip(shape).background(if (enabled || running) color.copy(alpha = .18f) else veil(0.06f))
             .then(
                 if (running) Modifier.clickable { FocusUi.fullScreen = true }

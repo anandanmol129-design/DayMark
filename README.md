@@ -51,7 +51,7 @@ The share, cover, pin, reader and Done buttons sit at the bottom right, above th
 
 Long notes get a scroll bar you can drag.
 
-**Saved** collects links, text and images shared from other apps through the Android share sheet. Links get their title and preview image, and you can add a comment of your own to anything you save. Drag one save onto another to stack them into a **notebook**, or hold a save to drop it on the trash, pin, share or Private.
+**Saved** collects links, text and images shared from other apps through the Android share sheet. Links get their title and preview image, and you can add a comment of your own to anything you save. Hold and drag a save to rearrange the grid (others slide out of the way, and dragging near the top or bottom scrolls the list), hold over another save's center to stack them into a **notebook**, or drop it on the trash, pin, share or Private bins.
 
 YouTube links also get the video's transcript, taken from the captions YouTube already has, without timestamps. Automatic captions have no punctuation, so sentences and paragraphs are worked out from the speaker's pauses. The transcript sits under its own heading, which folds away, and can be edited inline (and selected/highlighted with the custom context menu) alongside a button to fetch it again. Older saves have a Get transcript button.
 
